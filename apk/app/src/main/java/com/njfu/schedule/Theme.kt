@@ -66,83 +66,23 @@ data class AppColors(
     }
 }
 
-// 色系卡片 (底色, 深文字)
-private val MACARON = listOf(
-    Color(0xFFFFD6E0) to Color(0xFFB44D62), // 草莓粉
-    Color(0xFFDDE8C2) to Color(0xFF71812F), // 抹茶
-    Color(0xFFFFEBB8) to Color(0xFFA87E1D), // 奶黄
-    Color(0xFFE4D7F9) to Color(0xFF7B5EA7), // 香芋紫
-    Color(0xFFCDE6F8) to Color(0xFF4A7FB5), // 海盐蓝
-    Color(0xFFFFDCC8) to Color(0xFFC4693B), // 蜜桃橘
-    Color(0xFFC9EBDD) to Color(0xFF2E8B6E), // 薄荷绿
-    Color(0xFFFFE0F0) to Color(0xFFC2558F), // 棉花糖粉
-    Color(0xFFF2E3C6) to Color(0xFF8A6B3D), // 焦糖
-    Color(0xFFD8E0F0) to Color(0xFF5B6FA8)  // 雾霭蓝
-)
-private val SEA = listOf(
-    Color(0xFFB3DFF5) to Color(0xFF2E6E8E),
-    Color(0xFFA8E0E8) to Color(0xFF1F7A78),
-    Color(0xFFBFD4F2) to Color(0xFF3D5E96),
-    Color(0xFFC5E8D5) to Color(0xFF2F7D55),
-    Color(0xFFD5CFF2) to Color(0xFF5E55A0),
-    Color(0xFFB8E5E0) to Color(0xFF20776D),
-    Color(0xFFCBD9F5) to Color(0xFF46629E),
-    Color(0xFFC2E9DC) to Color(0xFF2F8468),
-    Color(0xFFD0E4F0) to Color(0xFF3A6B8A),
-    Color(0xFFC8F0E4) to Color(0xFF237A62)
-)
-private val SAKURA = listOf(
-    Color(0xFFFAD2E1) to Color(0xFF9E4E71),
-    Color(0xFFF6CBE8) to Color(0xFF8E4A9E),
-    Color(0xFFF3C6D8) to Color(0xFF9E4E62),
-    Color(0xFFEFD5F5) to Color(0xFF7E4E9E),
-    Color(0xFFFBD9E8) to Color(0xFF9E4E7E),
-    Color(0xFFF5CFE0) to Color(0xFF965677),
-    Color(0xFFF8D8EC) to Color(0xFF8E568E),
-    Color(0xFFF2CFE5) to Color(0xFF965686),
-    Color(0xFFFADCE8) to Color(0xFF9E5E71),
-    Color(0xFFF5D2F0) to Color(0xFF8E4E86)
-)
-private val MATCHA = listOf(
-    Color(0xFFD8E8C0) to Color(0xFF5E7A2E),
-    Color(0xFFE4EFC8) to Color(0xFF6E8A2E),
-    Color(0xFFD0E5B8) to Color(0xFF4E7A2E),
-    Color(0xFFE0EDD0) to Color(0xFF55853E),
-    Color(0xFFD5E5B0) to Color(0xFF5E7A2E),
-    Color(0xFFE8F0D0) to Color(0xFF6E8A3E),
-    Color(0xFFCBE5B0) to Color(0xFF4E7A2E),
-    Color(0xFFDCE8C5) to Color(0xFF62813A),
-    Color(0xFFE2EFC8) to Color(0xFF5E852E),
-    Color(0xFFD2E8BE) to Color(0xFF53782E)
-)
+// 色系定义：每套 20 色（底色, 深文字），程序化生成确保不重不漏
+// paletteHues: 色相列表；sat/lightness 控制色调风格
+private fun makeHslPalette(
+    hues: List<Float>, sat: Float, bgLight: Float, txtLight: Float
+): List<Pair<Color, Color>> = hues.map { h ->
+    Color.hsl(h, sat, bgLight) to Color.hsl(h, sat * 0.9f, txtLight)
+}
 
+// 均匀分布 20 个色相
+private val EVEN_HUES = (0..19).map { it * 18f }
 
-// 薰衣草 (底色, 深文字)
-private val LAVENDER = listOf(
-    Color(0xFFE4DAF5) to Color(0xFF6B4EA0),
-    Color(0xFFD8CDE8) to Color(0xFF5E4A96),
-    Color(0xFFE0D0F0) to Color(0xFF7558A8),
-    Color(0xFFD5D0F0) to Color(0xFF5E58A0),
-    Color(0xFFE8D8F0) to Color(0xFF7A58A8),
-    Color(0xFFD0C8E8) to Color(0xFF58509E),
-    Color(0xFFE0D8F5) to Color(0xFF6E58A8),
-    Color(0xFFD8D0E8) to Color(0xFF5E568E),
-    Color(0xFFE4DCF0) to Color(0xFF7260A0),
-    Color(0xFFDCC8E8) to Color(0xFF6E4E96)
-)
-// 珊瑚 (底色, 深文字)
-private val CORAL = listOf(
-    Color(0xFFFFE0D6) to Color(0xFFC4563E),
-    Color(0xFFFFE8D0) to Color(0xFFB4663E),
-    Color(0xFFFFDCC8) to Color(0xFFD4693B),
-    Color(0xFFFFE4D0) to Color(0xFFC4603E),
-    Color(0xFFFFD6CC) to Color(0xFFCC5038),
-    Color(0xFFFFE8D6) to Color(0xFFB46A46),
-    Color(0xFFFFE0CC) to Color(0xFFC4623E),
-    Color(0xFFFFE5D5) to Color(0xFFCE6A42),
-    Color(0xFFFFDAC8) to Color(0xFFC0583E),
-    Color(0xFFFFE2D2) to Color(0xFFB4603E)
-)
+private val MACARON = makeHslPalette(EVEN_HUES, 0.45f, 0.88f, 0.35f)
+private val SEA = makeHslPalette(EVEN_HUES.map { (it + 180f) % 360f }, 0.40f, 0.85f, 0.32f)
+private val SAKURA = makeHslPalette(EVEN_HUES.map { (it * 0.6f + 320f) % 360f }, 0.42f, 0.88f, 0.35f)
+private val MATCHA = makeHslPalette(EVEN_HUES.map { (it * 0.4f + 70f) % 360f }, 0.38f, 0.86f, 0.32f)
+private val LAVENDER = makeHslPalette(EVEN_HUES.map { (it * 0.3f + 260f) % 360f }, 0.35f, 0.87f, 0.34f)
+private val CORAL = makeHslPalette(EVEN_HUES.map { (it * 0.5f + 10f) % 360f }, 0.48f, 0.87f, 0.34f)
 
 val PALETTE_NAMES = listOf("马卡龙", "海盐", "樱花", "抹茶", "薰衣草", "珊瑚")
 val PALETTES = listOf(MACARON, SEA, SAKURA, MATCHA, LAVENDER, CORAL)
@@ -151,20 +91,27 @@ private val PALETTE_ACCENTS = listOf(
     Color(0xFF7E5EA6), Color(0xFFD4735E)
 )
 
-/** 课程自定义颜色的可选色盘（12 个色相，用于详情弹窗的调色盘） */
 val COURSE_COLOR_HUES = listOf(
-    0f,    // 红
-    30f,   // 橙
-    55f,   // 黄
-    90f,   // 绿
-    150f,  // 薄荷
-    180f,  // 青
-    210f,  // 蓝
-    255f,  // 靛蓝
-    280f,  // 紫
-    315f,  // 粉紫
-    340f,  // 粉
-    -1f    // 跟随色系（重置）
+    0f,     // 红
+    18f,    // 砖红
+    36f,    // 橙
+    55f,    // 黄
+    75f,    // 黄绿
+    95f,    // 绿
+    120f,   // 深绿
+    150f,   // 薄荷
+    170f,   // 青
+    190f,   // 天蓝
+    210f,   // 蓝
+    230f,   // 深蓝
+    255f,   // 靛蓝
+    275f,   // 紫
+    295f,   // 深紫
+    315f,   // 粉紫
+    335f,   // 桃粉
+    350f,   // 粉红
+    10f,    // 珊瑚
+    -1f     // 跟随色系（重置）
 )
 
 /** 由色相生成课程卡片颜色（底色, 深文字）——用于课程自定义颜色 */

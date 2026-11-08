@@ -2,6 +2,7 @@ package com.njfu.schedule
 
 import android.annotation.SuppressLint
 import android.util.Log
+import androidx.compose.runtime.mutableIntStateOf
 import android.app.DatePickerDialog
 import android.content.Intent
 import android.net.Uri
@@ -94,6 +95,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.time.temporal.ChronoUnit
 import java.util.Calendar
+
+val colorTickSignal = mutableIntStateOf(0)
 
 class MainActivity : ComponentActivity() {
 
@@ -397,6 +400,7 @@ var h=walk(window,0);if(h)AndroidGrab.receive(h);})();"""
 fun ScheduleApp(refreshState: MutableState<Int>) {
     val context = LocalContext.current
     var schedule by remember { mutableStateOf(Repository.loadSchedule()) }
+    // 课程颜色版本号：调色盘选色时递增，触发网格重绘（SharedPreferences 变化不触发 Compose）
     var showSettings by remember { mutableStateOf(false) }
     var gridView by remember { mutableStateOf(true) }
     var detail by remember { mutableStateOf<Course?>(null) }
@@ -605,7 +609,12 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
     detail?.let { c0 ->
         // 保存后从存储里取最新（含 note/credit 字段）
         val c = schedule.courses.firstOrNull { it.id == c0.id } ?: c0
-        val color = courseCardColor(c.name, th)
+        // 课程颜色状态必须在 color 计算之前声明，否则点选色后标题栏不刷新
+        var colorHue by remember(c.id) {
+            mutableStateOf(Repository.courseColorHue(c.name))
+        }
+        val color = if (colorHue >= 0) cardColorFromHue(colorHue.toFloat(), th.dark)
+                    else courseCardColor(c.name, th)
         var note by remember(c.id) { mutableStateOf(c.note ?: "") }
         // 学分只在"编辑"弹窗里改；详情页与其它行统一为只读展示（空值显——）
         val noteDirty = note.trim() != (c.note ?: "")
@@ -674,12 +683,14 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                     )
                     Spacer(Modifier.height(8.dp))
                     // 课程自定义颜色调色盘
-                    var colorHue by remember(c.id) { mutableStateOf(Repository.courseColorHue(c.name)) }
                     Text("🎨 课程颜色", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = th.textSecondary)
                     Spacer(Modifier.height(6.dp))
-                    Row(
+                    // FlowRow 自动换行放 20 个色圆
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         COURSE_COLOR_HUES.forEach { hue ->
                             val isSelected = colorHue == hue.toInt()
@@ -700,7 +711,7 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                                     .clickable {
                                         Repository.setCourseColorHue(c.name, hue.toInt())
                                         colorHue = hue.toInt()
-                                        schedule = Repository.loadSchedule()
+                                        colorTickSignal.intValue++   // 触发网格重绘
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1213,6 +1224,7 @@ fun TimetableView(
                                     }) {
                                         val c = seg.course
                                         if (c != null) {
+                                            check(colorTickSignal.intValue >= 0)  // Compose 依赖
                                             val color = courseCardColor(c.name, th)
                                             val dimmed = seg.dim
                                             val bodyAlpha = if (dimmed) 0.55f else 1f
@@ -1328,6 +1340,7 @@ fun TimetableView(
                                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
                                             for (b in rowCards) {
+                                                check(colorTickSignal.intValue >= 0)  // Compose 依赖
                                                 val color = courseCardColor(b.name, th)
                                                 Column(
                                                     Modifier

@@ -11,7 +11,7 @@ import java.io.File
 /**
  * 导出/分享的公共动作。
  *
- * 用户点「导出 CSV」想要的是"立刻能发给别人"，所以不再走「选个文件夹保存」那条路：
+ * 用户点「分享课表」想要的是"立刻能发给别人"，所以不走「选个文件夹保存」那条路：
  * 先把文件写进 cacheDir/exports/（FileProvider 授权），再拉系统分享面板，
  * 面板里自然就有 QQ / 微信 / 邮件 / 保存到文件 等所有选项。
  */
@@ -20,16 +20,29 @@ object ShareUtil {
     /** FileProvider 的 authority，必须和 AndroidManifest 里的 `${applicationId}.fileprovider` 一致 */
     fun authority(ctx: Context): String = "${ctx.packageName}.fileprovider"
 
-    /**
-     * 把文本写成分享用的文件，返回它的 content:// URI。
-     * 每次导出前清掉同目录旧文件，避免缓存里堆一堆课表。
-     */
+    /** 清掉上一次导出的缓存文件，避免 cache 里堆一堆课表 */
+    private fun freshDir(ctx: Context): File =
+        File(ctx.cacheDir, "exports").apply {
+            mkdirs()
+            listFiles()?.forEach { runCatching { it.delete() } }
+        }
+
+    private fun safeName(fileName: String, fallback: String): String =
+        fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { fallback }
+
+    /** 把文本写成分享用的文件，返回它的 content:// URI */
     fun writeTextFile(ctx: Context, fileName: String, text: String): Uri {
-        val dir = File(ctx.cacheDir, "exports").apply { mkdirs() }
-        dir.listFiles()?.forEach { runCatching { it.delete() } }
-        val safe = fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "schedule.csv" }
-        val file = File(dir, safe)
+        val dir = freshDir(ctx)
+        val file = File(dir, safeName(fileName, "课表.txt"))
         file.writeText(text, Charsets.UTF_8)
+        return FileProvider.getUriForFile(ctx, authority(ctx), file)
+    }
+
+    /** 把二进制写成分享用的文件（Excel 等），返回它的 content:// URI */
+    fun writeBinaryFile(ctx: Context, fileName: String, bytes: ByteArray): Uri {
+        val dir = freshDir(ctx)
+        val file = File(dir, safeName(fileName, "课表.xlsx"))
+        file.writeBytes(bytes)
         return FileProvider.getUriForFile(ctx, authority(ctx), file)
     }
 
@@ -58,16 +71,6 @@ object ShareUtil {
         runCatching {
             ctx.startActivity(Intent.createChooser(send, chooserTitle))
         }
-    }
-
-    /** 分享纯文本（分享口令用它，对方直接粘贴到 WakeUp 里） */
-    fun shareText(ctx: Context, text: String, subject: String = "", chooserTitle: String = "发到" ) {
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, text)
-            if (subject.isNotEmpty()) putExtra(Intent.EXTRA_SUBJECT, subject)
-        }
-        runCatching { ctx.startActivity(Intent.createChooser(send, chooserTitle)) }
     }
 
     /** 复制到剪贴板并 Toast 由调用方决定 */

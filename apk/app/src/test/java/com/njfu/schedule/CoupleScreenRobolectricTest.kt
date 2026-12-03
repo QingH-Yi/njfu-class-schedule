@@ -34,6 +34,7 @@ class CoupleScreenRobolectricTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         Repository.init(ctx)
         Repository.checkUpdate = false
+        ReviewApi.enabledOverride = false   // 不真连点评服务器
         Repository.showTutorial = false
         Repository.weekOverride = 7
         Repository.autoUpdate = false

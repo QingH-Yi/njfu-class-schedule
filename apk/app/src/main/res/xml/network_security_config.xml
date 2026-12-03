@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  网络安全配置：默认禁止明文 HTTP（教务/统一认证都是 https，不降级）。
+  唯一例外是课程点评服务器——它只有公网 IP 没有域名，申请不到证书，
+  所以单独对这个 IP 放行明文。点评本身是公开内容，不含账号密码。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">121.196.246.16</domain>
+    </domain-config>
+</network-security-config>

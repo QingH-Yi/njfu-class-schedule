@@ -1,0 +1,36 @@
+[Unit]
+Description=NJFU Class Schedule - Course Review API
+After=network.target
+
+[Service]
+Type=simple
+# 部署时把这两个路径按实际情况改；数据放 /var/lib 避免被误删
+WorkingDirectory=/opt/njfu-review
+ExecStart=/usr/bin/python3 /opt/njfu-review/review_server.py
+Environment=PORT=8787
+Environment=DB_PATH=/var/lib/njfu-review/reviews.db
+# 管理员删帖 token（不设则关闭管理接口）。部署时换成随机长串：
+#   openssl rand -hex 24
+# Environment=ADMIN_TOKEN=change-me
+Environment=PYTHONUNBUFFERED=1
+
+# 机器无 swap、内存 1.7G：给进程设硬上限，泄漏也不会拖垮同机的博客
+MemoryMax=120M
+MemoryHigh=80M
+
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+# 最小权限：不用 root 跑
+User=njfu-review
+Group=njfu-review
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/njfu-review
+
+[Install]
+WantedBy=multi-user.target

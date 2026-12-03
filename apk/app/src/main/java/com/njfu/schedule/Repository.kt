@@ -625,6 +625,12 @@ object Repository {
         get() = sp.getString("couple_my_name", "") ?: ""
         set(v) { sp.edit().putString("couple_my_name", v.take(20)).apply() }
 
+    /** 最近一次导入 TA 情侣码的时间（epoch millis），0 = 未绑定。
+     *  课表会变（选课/调课），记下时间让用户知道这份数据有多旧、该不该让 TA 重发。 */
+    var coupleBoundAt: Long
+        get() = sp.getLong("couple_bound_at", 0L)
+        set(v) { sp.edit().putLong("couple_bound_at", v).apply() }
+
     /** 解析已绑定的情侣码；未绑定/内容损坏时返回 null（不会抛异常） */
     fun partner(): PartnerSchedule? {
         val code = coupleCode
@@ -637,12 +643,13 @@ object Repository {
         val norm = CoupleCode.normalize(raw) ?: return null
         val p = CoupleCode.decode(norm) ?: return null
         coupleCode = norm
+        coupleBoundAt = System.currentTimeMillis()
         return p
     }
 
     /** 解除情侣课表绑定 */
     fun clearPartner() {
-        sp.edit().remove("couple_code").apply()
+        sp.edit().remove("couple_code").remove("couple_bound_at").apply()
         coupleView = false
     }
 

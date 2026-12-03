@@ -3,6 +3,7 @@ package com.njfu.schedule
 import android.content.Context
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -291,6 +293,85 @@ class CoupleFlowRobolectricTest {
         assertTrue("列表里应显示自己的课", hasText("数据挖掘"))
         assertTrue("列表里应显示 TA 的课", hasText("❤️ 线性代数"))
         assertTrue("列表里应有 TA 的分组标题", hasText("❤️ 小美 的课"))
+    }
+
+    @Test
+    fun listViewMarksNonThisWeekPartnerCourses() {
+        // TA 有两门课：一门全学期（本周上），一门只在第 12 周（本周不上）
+        val mixedCode = CoupleCode.encode(
+            "小美",
+            Schedule(
+                term = "2026-2027-1", termStartMonday = "2026-08-31", campus = "xz",
+                courses = listOf(
+                    Course(
+                        id = "a", name = "本周的课", teacher = "", location = "",
+                        day = 2, startPeriod = 3, endPeriod = 4, weeks = (1..16).toList()
+                    ),
+                    Course(
+                        id = "b", name = "第十二周的课", teacher = "", location = "",
+                        day = 4, startPeriod = 1, endPeriod = 2, weeks = listOf(12)
+                    )
+                )
+            )
+        )
+        Repository.savePartnerCode(mixedCode)
+        Repository.coupleView = true
+        rule.setContent { ScheduleApp(mutableStateOf(0)) }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("切换课表/列表视图").performClick()
+        rule.waitForIdle()
+
+        // 列表是全学期总览：两门都在，但非本周的会标出实际周次
+        assertTrue("本周的课在列表里", hasText("❤️ 本周的课"))
+        // LazyColumn 只组合可见项，周四那门在屏外，先滚到它再断言
+        // （本类的 hasText(String) 辅助函数遮蔽了 Compose 的同名 matcher，这里写全限定名）
+        rule.onNode(hasScrollAction()).performScrollToNode(
+            androidx.compose.ui.test.hasText("❤️ 第十二周的课")
+        )
+        rule.waitForIdle()
+        assertTrue("非本周的课也在列表里（总览不隐藏）", hasText("❤️ 第十二周的课"))
+        assertTrue("非本周应标注周次", hasText("非本周 · 12周"))
+        // 本周的那门不该被标"非本周"
+        assertFalse("本周的课不该被标非本周", hasText("非本周 · 1-16周"))
+    }
+
+    @Test
+    fun bindingRecordsImportTimeAndUnbindClearsIt() {
+        assertEquals("未绑定时没有时间戳", 0L, Repository.coupleBoundAt)
+        Repository.savePartnerCode(partnerCode)
+        assertTrue("绑定后应记录时间", Repository.coupleBoundAt > 0L)
+        Repository.clearPartner()
+        assertEquals("解除后时间戳一并清掉", 0L, Repository.coupleBoundAt)
+    }
+
+    @Test
+    fun boundDialogShowsImportTime() {
+        Repository.savePartnerCode(partnerCode)
+        Repository.coupleView = true
+        rule.setContent { ScheduleApp(mutableStateOf(0)) }
+        rule.waitForIdle()
+        rule.onAllNodesWithText("管理")[0].performClick()
+        rule.waitForIdle()
+        // 刚绑定的应显示"今天导入"，提醒用户这份课表是什么时候拿到的
+        // （副标题是拼接的整串，用子串匹配）
+        assertTrue(
+            "已绑定行应显示导入时间",
+            rule.onAllNodesWithText("今天导入", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        )
+    }
+
+    @Test
+    fun tutorialMentionsCoupleSchedule() {
+        Repository.showTutorial = true
+        rule.setContent { ScheduleApp(mutableStateOf(0)) }
+        rule.waitForIdle()
+        // 教程内容随 v2.9.1 更新：补了情侣课表。
+        // 教程内容区限高 420dp，靠后的条目会被裁掉不参与语义，这里只断言首屏能看到的。
+        assertTrue("教程应已弹出", hasText("使用教程"))
+        assertTrue("教程应介绍情侣课表", hasText("💞 情侣课表"))
+        // 过时的"4 套色系"不该再出现（现在是 6 套）
+        assertFalse("教程不该再说 4 套色系", hasText("4 套色系 + 自定义色相"))
     }
 
     @Test

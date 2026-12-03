@@ -629,6 +629,13 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                                 schedule.courses.groupBy { it.day }
                                     .mapValues { (_, l) -> l.sortedBy { it.startPeriod } }
                             }
+                            // 列表视图是"全学期总览"：TA 的课全部列出，但标出哪些是本周要上的
+                            // （不直接过滤——切到列表就是想看全貌；不标又会误以为这周都有课）
+                            val partnerWeek = remember(couplePartner, schedule.termStartMonday, currentWeek) {
+                                couplePartner?.let {
+                                    CoupleCode.partnerWeek(schedule.termStartMonday, it.termStartMonday, currentWeek)
+                                }
+                            }
                             val partnerByDay: Map<Int, List<Course>> = remember(couplePartner, coupleActive) {
                                 if (!coupleActive) emptyMap()
                                 else couplePartner!!.courses.filter { it.day in 1..7 }
@@ -664,7 +671,14 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                                             )
                                         }
                                         items(plist, key = { "partner:${it.id}" }) { c ->
-                                            PartnerCourseCard(c, couplePartner!!.campus, th) {
+                                            // 本周要上的课正常显示，其余周次的淡一点（全学期总览里一眼看出哪些是这周的）
+                                            val thisWeek = partnerWeek != null &&
+                                                (c.weeks.isEmpty() || partnerWeek in c.weeks)
+                                            PartnerCourseCard(
+                                                c, couplePartner!!.campus, th,
+                                                dimmed = !thisWeek,
+                                                subtitle = if (thisWeek) null else "非本周 · ${weekLabel(c.weeks)}"
+                                            ) {
                                                 partnerDetail = c
                                             }
                                         }
@@ -1441,7 +1455,7 @@ fun TimetableView(
                                     }
                                     }
                                     // 情侣课表：TA 的课叠加在本列。
-                                    // 与我的课同时段时只占右半边，我的课和 TA 的课两张卡都看得见。
+                                    // 与我的课同时段时改成底部横条，我的课名在上半部分仍完整可见。
                                     if (showPartner && partner != null) {
                                         for (pc in partnerByDay[d].orEmpty()) {
                                             val overlapOwn = (byDay[d] ?: emptyList()).any { oc ->
@@ -1658,9 +1672,17 @@ private fun PartnerCourseBlock(
     }
 }
 
-/** 列表视图里 TA 的课程卡片（玫瑰色底，点开只读详情） */
+/** 列表视图里 TA 的课程卡片（玫瑰色底，点开只读详情）。
+ *  dimmed=true 表示这周不上（列表是全学期总览），整体淡化并标出实际周次 */
 @Composable
-fun PartnerCourseCard(c: Course, campus: String, th: AppColors, onClick: () -> Unit) {
+fun PartnerCourseCard(
+    c: Course,
+    campus: String,
+    th: AppColors,
+    dimmed: Boolean = false,
+    subtitle: String? = null,
+    onClick: () -> Unit
+) {
     val colors = partnerCardColors(th.dark)
     val times = CampusTimes.times(campus)
     val t1 = c.startTime.ifEmpty { times[c.startPeriod]?.first ?: "" }
@@ -1670,24 +1692,37 @@ fun PartnerCourseCard(c: Course, campus: String, th: AppColors, onClick: () -> U
     Card(
         Modifier.padding(bottom = 8.dp).fillMaxWidth().clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = colors.first)
+        colors = CardDefaults.cardColors(
+            containerColor = if (dimmed) colors.first.copy(alpha = 0.45f) else colors.first
+        )
     ) {
         Column(Modifier.padding(12.dp)) {
-            Text(
-                "❤️ ${c.name}", fontWeight = FontWeight.Bold, fontSize = 15.sp,
-                color = colors.second, maxLines = 2, overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "❤️ ${c.name}", fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                    color = colors.second.copy(alpha = if (dimmed) 0.6f else 1f),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (subtitle != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        subtitle, fontSize = 10.sp, color = colors.second.copy(alpha = 0.75f),
+                        maxLines = 1
+                    )
+                }
+            }
             Spacer(Modifier.height(4.dp))
             val info = buildList {
                 add("⏰ $span" + if (t1.isNotEmpty() && t2.isNotEmpty()) "（$t1-$t2）" else "")
                 if (c.location.isNotEmpty()) add("📍 ${c.location}")
                 if (c.teacher.isNotEmpty()) add("👨‍🏫 ${c.teacher}")
-                add("🗓️ ${weekLabel(c.weeks)}")
+                if (subtitle == null) add("🗓️ ${weekLabel(c.weeks)}")
             }
             info.forEach {
                 Text(
                     it, fontSize = 11.5.sp, lineHeight = 16.sp,
-                    color = colors.second.copy(alpha = 0.85f)
+                    color = colors.second.copy(alpha = if (dimmed) 0.55f else 0.85f)
                 )
             }
         }
@@ -1789,6 +1824,26 @@ fun CoupleDialog(
         Repository.coupleMyName = myName.trim().ifBlank { "我" }
     }
 
+    /** 绑定时间的展示文本：今天 / 昨天 / N 天前 / 具体日期；没绑定过返回 null */
+    fun boundTimeLabel(): String? {
+        val at = Repository.coupleBoundAt
+        if (at <= 0L) return null
+        return try {
+            val day = java.time.Instant.ofEpochMilli(at)
+                .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            val today = LocalDate.now()
+            val diff = ChronoUnit.DAYS.between(day, today)
+            when {
+                diff <= 0L -> "今天导入"
+                diff == 1L -> "昨天导入"
+                diff < 30L -> "${diff}天前导入"
+                else -> day.format(DateTimeFormatter.ofPattern("M月d日")) + "导入"
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     MacDialog(color = th.surface, onDismissRequest = onDismiss) { close ->
         Column {
             Column(
@@ -1813,10 +1868,16 @@ fun CoupleDialog(
                 if (bound != null) {
                     SectionTitle("已绑定", th.accent, "💑")
                     SettingsCard(th) {
+                        // 课表会变（选课/调课）：标出这份情侣码是什么时候导入的，
+                        // 让用户知道数据有多旧、该不该让 TA 重发一个
+                        val boundDesc = buildString {
+                            append("${bound.courses.size} 门课")
+                            if (bound.term.isNotBlank()) append(" · ${bound.term}")
+                            boundTimeLabel()?.let { append(" · $it") }
+                        }
                         SettingsRow(
                             th, "❤️", PARTNER_TINT, "${bound.name} 的课表",
-                            subtitle = "${bound.courses.size} 门课" +
-                                if (bound.term.isNotBlank()) " · ${bound.term}" else ""
+                            subtitle = boundDesc
                         )
                         SettingsDivider(th)
                         SettingsSwitchRow(
@@ -1827,7 +1888,7 @@ fun CoupleDialog(
                                 Repository.coupleView = on
                                 onChanged()
                             },
-                            subtitle = "粉色卡片 = TA 的课；同时段时并排显示"
+                            subtitle = "粉色卡片 = TA 的课；同时段时上下显示"
                         )
                         SettingsDivider(th)
                         if (!confirmUnbind) {
@@ -2732,7 +2793,7 @@ fun SettingsDialog(
                         SettingsSwitchRow(
                             th, "👀", PARTNER_TINT, "在课表中显示 TA 的课",
                             coupleOn, onToggleCouple,
-                            subtitle = "粉色卡片 = TA 的课；同时段时并排显示"
+                            subtitle = "粉色卡片 = TA 的课；同时段时上下显示"
                         )
                     }
                 }
@@ -3069,8 +3130,9 @@ fun TutorialDialog(th: AppColors, onDone: () -> Unit) {
                     "👆👆 双击课程格" to "打开详情：查看完整信息、写备忘录（格子右上角会显示 📝）、填学分；同一门课一周上多次时会一并列出。",
                     "➕ 点空白格" to "手动添加课程，可选 每周 / 单周 / 双周 / 仅本周。",
                     "↔️ 左右滑动" to "切换上一周 / 下一周；顶部日期条也能拖动，点某一天直接跳到那一周。",
-                    "🔝 顶栏按钮" to "从左到右：课表/列表视图切换、切换校区、手动更新课表、设置。",
-                    "🎨 设置" to "4 套色系 + 自定义色相、深色模式、反色、一周起点、学期第一周日期；设置底部可随时重新打开本教程。",
+                    "🔝 顶栏按钮" to "从左到右：课表/列表视图切换、切换校区、手动更新课表、情侣课表、设置。",
+                    "💞 情侣课表" to "点顶栏爱心：把自己的课表变成「情侣码」发给 TA，再导入 TA 的情侣码，两张课表就叠在一起。粉色卡片是 TA 的课（点开只读，不会误改）；与自己的课同时段时上下显示。再点一下爱心可随时收起。",
+                    "🎨 设置" to "6 套色系 + 自定义色相、深色模式、反色、一周起点、学期第一周日期；设置底部可随时重新打开本教程。",
                     "🔄 自动更新" to "在设置里保存账号密码后，打开 App 会自动同步教务最新课表；同步失败不影响已保存的课表。手动加的课会被教务数据覆盖。",
                     "⬇️ 检查更新" to "打开 App 时后台访问 GitHub 检查新版本（设置里可关闭，也可随时手动检查），发现新版点顶部横条或设置里的下载入口即可。"
                 ).forEachIndexed { i, (title, desc) ->

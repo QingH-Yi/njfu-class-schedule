@@ -56,3 +56,9 @@ releases/
 screenshots/
 # 工具状态目录（本地工作流产物，不入库）
 .mimosa/
+
+# Python 缓存
+__pycache__/
+*.pyc
+# 点评服务的本地数据库
+server/reviews.db*

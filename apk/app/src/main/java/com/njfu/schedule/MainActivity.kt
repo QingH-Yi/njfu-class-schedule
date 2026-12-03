@@ -415,6 +415,8 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
     var coupleOn by remember { mutableStateOf(Repository.coupleView) }
     var showCouple by remember { mutableStateOf(false) }
     var partnerDetail by remember { mutableStateOf<Course?>(null) }
+    // 课程点评：从详情弹窗进入，独立弹窗（列表 + 发布）
+    var reviewTarget by remember { mutableStateOf<Course?>(null) }
     val coupleActive = coupleOn && couplePartner != null
 
     // 后台自动更新完成后刷新界面
@@ -724,6 +726,11 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
         PartnerCourseDialog(pdPartner, pdCourse, th) { partnerDetail = null }
     }
 
+    // 课程点评：按 (课名, 老师) 聚合，发布后立刻可见
+    reviewTarget?.let { rc ->
+        ReviewsDialog(course = rc.name, teacher = rc.teacher, th = th) { reviewTarget = null }
+    }
+
     detail?.let { c0 ->
         // 保存后从存储里取最新（含 note/credit 字段）
         val c = schedule.courses.firstOrNull { it.id == c0.id } ?: c0
@@ -783,6 +790,11 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                     InfoRow("👨‍🏫", "老师", c.teacher.ifEmpty { "——" }, th)
                     InfoRow("🔁", "周次", weekLabel(c.weeks), th)
                     InfoRow("🎓", "学分", c.credit.orEmpty().ifEmpty { "——" }, th)
+                    // 课程点评入口：唯一会上网的功能，只在服务端配好时显示
+                    if (ReviewApi.enabled) {
+                        Spacer(Modifier.height(8.dp))
+                        ReviewEntryRow(c, th) { reviewTarget = c }
+                    }
                     Spacer(Modifier.height(10.dp))
                     HorizontalDivider(color = th.divider, thickness = 1.dp)
                     Spacer(Modifier.height(10.dp))
@@ -1791,6 +1803,379 @@ fun PartnerCourseDialog(partner: PartnerSchedule, c: Course, th: AppColors, onDi
                 Button(onClick = close) { Text("关闭") }
             }
         }
+    }
+}
+
+/**
+ * 课程详情里的点评入口行：显示「⭐ 4.5 · 12 条」摘要，点开进点评弹窗。
+ * 摘要异步拉，失败时只显示「查看点评」不报错（没网也能进弹窗看缓存/发布）。
+ */
+@Composable
+private fun ReviewEntryRow(c: Course, th: AppColors, onClick: () -> Unit) {
+    var summary by remember(c.name, c.teacher) { mutableStateOf<ReviewApi.ListResult?>(null) }
+    LaunchedEffect(c.name, c.teacher) {
+        val r = withContext(Dispatchers.IO) { ReviewApi.list(c.name, c.teacher) }
+        if (r is ReviewApi.Result.Ok) summary = r.value
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(th.accent.copy(alpha = if (th.dark) 0.18f else 0.10f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("reviewEntry"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("💬", fontSize = 15.sp)
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text("课程点评", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = th.textPrimary)
+            val s = summary
+            val pct = s?.recommendRate?.let { (it * 100).toInt() }
+            Text(
+                when {
+                    s == null -> "看看别人推不推荐这门课"
+                    s.total == 0 -> "还没有点评，来写第一条"
+                    else -> "${pct ?: 0}% 推荐 · ${s.total} 条"
+                },
+                fontSize = 11.sp, color = th.textSecondary
+            )
+        }
+        Text("匿名 · 云端", fontSize = 9.5.sp, color = th.textSecondary.copy(alpha = 0.8f))
+        Spacer(Modifier.width(4.dp))
+        SettingsChevron(th)
+    }
+}
+
+/**
+ * 课程点评弹窗：列表（按赞数排）+ 发布 + 点赞 + 删自己的。
+ * 这是全 App 唯一联网的功能，顶部明示「匿名 · 上传到云端」。
+ */
+@Composable
+fun ReviewsDialog(course: String, teacher: String, th: AppColors, onDismiss: () -> Unit) {
+    var reviews by remember { mutableStateOf<List<ReviewApi.Review>>(emptyList()) }
+    var recommendRate by remember { mutableStateOf<Double?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var composing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    fun reload() {
+        loading = reviews.isEmpty()
+        loadError = null
+        scope.launch {
+            when (val r = withContext(Dispatchers.IO) { ReviewApi.list(course, teacher) }) {
+                is ReviewApi.Result.Ok -> {
+                    reviews = r.value.reviews
+                    recommendRate = r.value.recommendRate
+                    loading = false
+                }
+                is ReviewApi.Result.Fail -> {
+                    loadError = r.error
+                    loading = false
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(course, teacher) { reload() }
+
+    MacDialog(color = th.surface, onDismissRequest = onDismiss) { close ->
+        Column(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DialogHeader(th, "课程点评", "💬")
+                Spacer(Modifier.weight(1f))
+                Text("匿名 · 云端", fontSize = 10.sp, color = th.textSecondary)
+            }
+            Text(
+                "$course" + if (teacher.isNotBlank()) " · $teacher" else "",
+                fontSize = 12.sp, color = th.textSecondary, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            Spacer(Modifier.height(10.dp))
+            // 推荐率摘要
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val a = recommendRate
+                if (a != null && reviews.isNotEmpty()) {
+                    Text("👍", fontSize = 16.sp)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "${(a * 100).toInt()}%", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = th.accent
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("${reviews.size} 人推荐率", fontSize = 12.sp, color = th.textSecondary)
+                } else {
+                    Text(
+                        if (loading) "加载中…" else "还没有点评",
+                        fontSize = 13.sp, color = th.textSecondary
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Button(
+                    enabled = !composing,
+                    onClick = { composing = true },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("reviewComposeBtn")
+                ) { Text("写点评", fontSize = 12.sp) }
+            }
+            loadError?.let {
+                Text(
+                    "加载失败：$it", fontSize = 11.sp, color = dangerRed(th),
+                    modifier = Modifier.padding(top = 4.dp).clickable { reload() }
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+
+            if (composing) {
+                ReviewComposer(
+                    th = th,
+                    onCancel = { composing = false },
+                    onSubmit = { recommend, content ->
+                        scope.launch {
+                            val r = withContext(Dispatchers.IO) {
+                                ReviewApi.post(course, teacher, recommend, content)
+                            }
+                            when (r) {
+                                is ReviewApi.Result.Ok -> {
+                                    composing = false
+                                    Toast.makeText(context, "已发布", Toast.LENGTH_SHORT).show()
+                                    reload()
+                                }
+                                is ReviewApi.Result.Fail ->
+                                    Toast.makeText(context, r.error, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                )
+            } else {
+                Column(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    if (reviews.isEmpty() && !loading) {
+                        Text(
+                            "还没有人评价这门课。第一个写下你的感受吧——讲得怎么样、给分如何、要不要选。",
+                            fontSize = 12.sp, lineHeight = 17.sp, color = th.textSecondary,
+                            modifier = Modifier.padding(vertical = 16.dp)
+                        )
+                    }
+                    reviews.forEach { rv ->
+                        ReviewItem(
+                            rv = rv, th = th,
+                            onLike = {
+                                scope.launch {
+                                    val r = withContext(Dispatchers.IO) { ReviewApi.like(rv.id) }
+                                    if (r is ReviewApi.Result.Ok) {
+                                        reviews = reviews.map {
+                                            if (it.id == rv.id)
+                                                it.copy(liked = r.value.first, likes = r.value.second) else it
+                                        }
+                                    }
+                                }
+                            },
+                            onDelete = {
+                                scope.launch {
+                                    val r = withContext(Dispatchers.IO) { ReviewApi.delete(rv.id) }
+                                    if (r is ReviewApi.Result.Ok) {
+                                        reviews = reviews.filter { it.id != rv.id }
+                                        Toast.makeText(context, "已删除", Toast.LENGTH_SHORT).show()
+                                    } else if (r is ReviewApi.Result.Fail) {
+                                        Toast.makeText(context, r.error, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "点评匿名发布并保存在云端，不含学号。请勿填写个人信息，文明评价。",
+                fontSize = 10.sp, lineHeight = 14.sp, color = th.textSecondary
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = close) { Text("关闭", color = th.textSecondary) }
+            }
+        }
+    }
+}
+
+/** 单条点评：推荐/不推荐标签 + 内容 + 赞 + 时间；自己的可删 */
+@Composable
+private fun ReviewItem(
+    rv: ReviewApi.Review,
+    th: AppColors,
+    onLike: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = th.bg.copy(alpha = if (th.dark) 0.55f else 0.65f),
+        border = BorderStroke(1.dp, th.divider),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 推荐 / 不推荐：一眼区分，颜色跟着语义走
+                val (label, fg, bg) = if (rv.recommend)
+                    Triple("👍 推荐", Color(0xFF2E8B57), Color(0xFF2E8B57))
+                else
+                    Triple("👎 不推荐", Color(0xFFD2691E), Color(0xFFD2691E))
+                Text(
+                    label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = fg,
+                    modifier = Modifier
+                        .background(bg.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .testTag(if (rv.recommend) "reviewTagRec" else "reviewTagNotRec")
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    ReviewApi.timeLabel(rv.createdAt),
+                    fontSize = 10.sp, color = th.textSecondary
+                )
+                if (rv.mine) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "我", fontSize = 9.sp, color = th.accent,
+                        modifier = Modifier
+                            .background(th.accent.copy(alpha = 0.15f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                rv.content, fontSize = 12.5.sp, lineHeight = 18.sp,
+                color = th.textPrimary, modifier = Modifier.testTag("reviewContent")
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${if (rv.liked) "❤️" else "🤍"} ${rv.likes}",
+                    fontSize = 11.sp,
+                    color = if (rv.liked) PARTNER_TINT else th.textSecondary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onLike)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                        .testTag("reviewLike")
+                )
+                Spacer(Modifier.weight(1f))
+                if (rv.mine) {
+                    Text(
+                        "删除", fontSize = 11.sp, color = dangerRed(th),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onDelete)
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                            .testTag("reviewDelete")
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 写点评：星级选择 + 多行输入；客户端先校验，服务端再兜底一次 */
+/** 写点评：推荐/不推荐二选一 + 多行输入；客户端先校验，服务端再兜底一次 */
+@Composable
+private fun ReviewComposer(
+    th: AppColors,
+    onCancel: () -> Unit,
+    onSubmit: (recommend: Boolean, content: String) -> Unit
+) {
+    // 默认不预选：让用户主动做选择，避免随手点发布
+    var recommend by remember { mutableStateOf<Boolean?>(null) }
+    var text by remember { mutableStateOf("") }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = th.accent.copy(alpha = if (th.dark) 0.12f else 0.08f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(10.dp)) {
+            Text("这门课你推荐吗？", fontSize = 12.sp, color = th.textSecondary)
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RecChoice(
+                    label = "👍 推荐", selected = recommend == true,
+                    color = Color(0xFF2E8B57), th = th, tag = "reviewChooseRec",
+                    modifier = Modifier.weight(1f)
+                ) { recommend = true }
+                RecChoice(
+                    label = "👎 不推荐", selected = recommend == false,
+                    color = Color(0xFFD2691E), th = th, tag = "reviewChooseNotRec",
+                    modifier = Modifier.weight(1f)
+                ) { recommend = false }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = text,
+                onValueChange = { if (it.length <= 500) text = it },
+                placeholder = {
+                    Text(
+                        "讲得怎么样？给分如何？（不要写学号、手机号等个人信息）",
+                        fontSize = 11.5.sp, color = th.textSecondary.copy(alpha = 0.7f)
+                    )
+                },
+                minLines = 3, maxLines = 6,
+                shape = RoundedCornerShape(10.dp),
+                textStyle = LocalTextStyle.current.copy(fontSize = 12.5.sp, color = th.textPrimary),
+                modifier = Modifier.fillMaxWidth().testTag("reviewTextField")
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${text.length}/500", fontSize = 10.sp, color = th.textSecondary)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onCancel) { Text("取消", fontSize = 12.sp, color = th.textSecondary) }
+                Spacer(Modifier.width(4.dp))
+                Button(
+                    enabled = text.isNotBlank() && recommend != null,
+                    onClick = { onSubmit(recommend!!, text.trim()) },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("reviewSubmit")
+                ) { Text("发布", fontSize = 12.sp) }
+            }
+        }
+    }
+}
+
+/** 推荐/不推荐选择按钮：选中实底，未选中描边 */
+@Composable
+private fun RecChoice(
+    label: String,
+    selected: Boolean,
+    color: Color,
+    th: AppColors,
+    tag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) color else color.copy(alpha = 0.08f))
+            .border(1.5.dp, if (selected) color else color.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp)
+            .testTag(tag),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label, fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) Color.White else th.textPrimary
+        )
     }
 }
 

@@ -78,4 +78,15 @@ object ShareUtil {
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         cm.setPrimaryClip(ClipData.newPlainText("课表", text))
     }
+
+    /** 分享纯文本（情侣码等），拉起系统分享面板 */
+    fun shareText(ctx: Context, text: String, chooserTitle: String = "分享到") {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        runCatching {
+            ctx.startActivity(Intent.createChooser(send, chooserTitle))
+        }
+    }
 }

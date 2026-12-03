@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -121,6 +126,14 @@ fun cardColorFromHue(hue: Float, dark: Boolean): Pair<Color, Color> {
     else Color.hsl(h, 0.50f, 0.86f) to Color.hsl(h, 0.50f, 0.33f)
 }
 
+/** 情侣课表标识色：TA 的课统一用玫瑰色，和我的自动配色一眼区分 */
+val PARTNER_TINT = Color(0xFFE86A8E)
+
+/** TA 的课程卡片配色（底色, 文字）：浅色模式淡玫瑰、深色模式深玫瑰，保证文字对比度 */
+fun partnerCardColors(dark: Boolean): Pair<Color, Color> =
+    if (dark) Color(0xFF4A2A34) to Color(0xFFFFD6E0)
+    else Color(0xFFFFDCE5) to Color(0xFF8A3550)
+
 /** 由色相生成一套自定义的柔和配色（自定义颜色用） */
 fun paletteFromHue(hue: Float): List<Pair<Color, Color>> =
     (0..9).map { i ->
@@ -171,6 +184,7 @@ fun currentAppColors(context: android.content.Context): AppColors {
  * 纵向比横向略微"拉伸"一点（scaleY 略大于 scaleX），像被轻轻撑开，比等比缩放更有手感。
  * content 里的按钮调用 close() 触发退出动画后再真正关闭。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MacDialog(
     color: Color,
@@ -179,6 +193,12 @@ fun MacDialog(
 ) {
     var visible by remember { mutableStateOf(false) }
     var exiting by remember { mutableStateOf(false) }
+    // 键盘是否弹起：弹起时返回键应该先收键盘，而不是把整个弹窗关掉（会丢输入）
+    val imeVisible = WindowInsets.isImeVisible
+    val imeController = LocalSoftwareKeyboardController.current
+    BackHandler(enabled = imeVisible) {
+        imeController?.hide()
+    }
     LaunchedEffect(Unit) { visible = true }
     if (exiting) {
         LaunchedEffect(Unit) {

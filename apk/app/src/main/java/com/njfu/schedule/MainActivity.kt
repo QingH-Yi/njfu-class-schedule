@@ -53,6 +53,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -408,6 +410,12 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
     var deleteTarget by remember { mutableStateOf<Course?>(null) }
     var addReq by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) } // 星期,节次,查看的周
     var showTutorial by remember { mutableStateOf(Repository.showTutorial) }
+    // 情侣课表：TA 的课表（解析自本机保存的情侣码）+ 是否在网格里叠加显示
+    var couplePartner by remember { mutableStateOf(Repository.partner()) }
+    var coupleOn by remember { mutableStateOf(Repository.coupleView) }
+    var showCouple by remember { mutableStateOf(false) }
+    var partnerDetail by remember { mutableStateOf<Course?>(null) }
+    val coupleActive = coupleOn && couplePartner != null
 
     // 后台自动更新完成后刷新界面
     LaunchedEffect(refreshState.value) { schedule = Repository.loadSchedule() }
@@ -501,6 +509,29 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                     IconButton(onClick = {
                         launcher.launch(Intent(context, ImportActivity::class.java))
                     }) { Icon(Icons.Default.Refresh, "更新课表") }
+                    // 情侣课表：未绑定时打开绑定弹窗；已绑定则一键开关 TA 的课程叠加
+                    IconButton(
+                        onClick = {
+                            if (couplePartner == null) {
+                                showCouple = true
+                            } else {
+                                coupleOn = !coupleOn
+                                Repository.coupleView = coupleOn
+                                Toast.makeText(
+                                    context,
+                                    if (coupleOn) "已开启情侣课表" else "已关闭情侣课表",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier.testTag("coupleButton")
+                    ) {
+                        Icon(
+                            if (coupleActive) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = "情侣课表",
+                            tint = if (coupleActive) PARTNER_TINT else th.textSecondary
+                        )
+                    }
                     IconButton(onClick = { showSettings = true }, modifier = Modifier.testTag("settingsButton")) {
                         Icon(Icons.Default.Settings, "设置")
                     }
@@ -526,8 +557,31 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                         .padding(horizontal = 14.dp, vertical = 7.dp)
                 )
             }
+            // 情侣课表图例：粉色 = TA 的课，点整条打开管理
+            if (coupleActive) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(PARTNER_TINT.copy(alpha = if (th.dark) 0.22f else 0.13f))
+                        .clickable { showCouple = true }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("❤️", fontSize = 12.sp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "情侣课表 · 粉色是 ${couplePartner?.name ?: "TA"} 的课",
+                        fontSize = 11.5.sp, color = th.textPrimary, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+                    )
+                    Text("管理", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = th.accent)
+                }
+            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (schedule.courses.isEmpty()) {
+                // 自己还没课表、但已经绑定了 TA 的情侣码时，也进网格——不然看不到 TA 的课
+                val hasAnyCourses = schedule.courses.isNotEmpty() ||
+                    (coupleActive && couplePartner?.courses?.isNotEmpty() == true)
+                if (!hasAnyCourses) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("📅", fontSize = 46.sp)
@@ -564,7 +618,10 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                             TimetableView(
                                 schedule, currentWeek, th, settingsKey = refreshState.value,
                                 onCourseClick = { detail = it },
-                                onAddCourse = { d, p, w -> addReq = Triple(d, p, w) }
+                                onAddCourse = { d, p, w -> addReq = Triple(d, p, w) },
+                                partner = couplePartner,
+                                showPartner = coupleActive,
+                                onPartnerClick = { partnerDetail = it }
                             )
                         } else {
                             // 分组+排序只在课表变化时算一次（原来在 LazyColumn 的 content lambda 里，每次重组重算）
@@ -572,12 +629,20 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                                 schedule.courses.groupBy { it.day }
                                     .mapValues { (_, l) -> l.sortedBy { it.startPeriod } }
                             }
+                            val partnerByDay: Map<Int, List<Course>> = remember(couplePartner, coupleActive) {
+                                if (!coupleActive) emptyMap()
+                                else couplePartner!!.courses.filter { it.day in 1..7 }
+                                    .groupBy { it.day }
+                                    .mapValues { (_, l) -> l.sortedBy { it.startPeriod } }
+                            }
                             LazyColumn(
                                 Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(12.dp)
                             ) {
                                 for (day in 1..7) {
-                                    val list = byDay[day] ?: continue
+                                    val list = byDay[day].orEmpty()
+                                    val plist = partnerByDay[day].orEmpty()
+                                    if (list.isEmpty() && plist.isEmpty()) continue
                                     item(key = "h$day") {
                                         Text(
                                             dayName(day),
@@ -588,6 +653,21 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                                     }
                                     items(list, key = { it.id }) { c ->
                                         CourseCard(c, schedule.campus, th)
+                                    }
+                                    if (plist.isNotEmpty()) {
+                                        item(key = "ph$day") {
+                                            Text(
+                                                "❤️ ${couplePartner?.name ?: "TA"} 的课",
+                                                fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
+                                                color = PARTNER_TINT,
+                                                modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+                                            )
+                                        }
+                                        items(plist, key = { "partner:${it.id}" }) { c ->
+                                            PartnerCourseCard(c, couplePartner!!.campus, th) {
+                                                partnerDetail = c
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -603,7 +683,31 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
             showSettings = false
             schedule = Repository.loadSchedule()
             refreshState.value++
-        }, onShowTutorial = { showTutorial = true })
+        }, onShowTutorial = { showTutorial = true },
+            partner = couplePartner,
+            coupleOn = coupleActive,
+            onOpenCouple = { showSettings = false; showCouple = true },
+            onToggleCouple = { on -> coupleOn = on; Repository.coupleView = on })
+    }
+
+    // 情侣课表：绑定/导入/分享/解除
+    if (showCouple) {
+        CoupleDialog(
+            schedule = schedule,
+            th = th,
+            onDismiss = { showCouple = false },
+            onChanged = {
+                couplePartner = Repository.partner()
+                coupleOn = Repository.coupleView
+            }
+        )
+    }
+
+    // TA 的课：只读详情（不提供编辑/删除，避免误改对方课表）
+    val pdCourse = partnerDetail
+    val pdPartner = couplePartner
+    if (pdCourse != null && pdPartner != null) {
+        PartnerCourseDialog(pdPartner, pdCourse, th) { partnerDetail = null }
     }
 
     detail?.let { c0 ->
@@ -1005,7 +1109,10 @@ fun TimetableView(
     th: AppColors,
     settingsKey: Int,
     onCourseClick: (Course) -> Unit,
-    onAddCourse: (day: Int, period: Int, viewedWeek: Int) -> Unit
+    onAddCourse: (day: Int, period: Int, viewedWeek: Int) -> Unit,
+    partner: PartnerSchedule? = null,
+    showPartner: Boolean = false,
+    onPartnerClick: (Course) -> Unit = {}
 ) {
     val today = remember { LocalDate.now() }
     val pagerState = rememberPagerState(
@@ -1169,8 +1276,17 @@ fun TimetableView(
                 val bottomCount = remember(schedule.courses, viewedWeek) {
                     schedule.courses.count { it.day == 0 && (it.weeks.isEmpty() || viewedWeek in it.weeks) }
                 }
-                if (bottomCount > 0) {
-                    val bottomRows = (bottomCount + 4) / 5   // 右侧每行最多 5 张卡
+                // TA 的整周安排会占用右侧额外的行，左列"安排"标签也要一起变高，保持逐行对齐
+                val partnerBottomCount = remember(partner, showPartner, schedule.termStartMonday, viewedWeek) {
+                    val p = partner
+                    if (!showPartner || p == null) 0 else {
+                        val w = CoupleCode.partnerWeek(schedule.termStartMonday, p.termStartMonday, viewedWeek)
+                        if (w == null) 0
+                        else p.courses.count { it.day == 0 && (it.weeks.isEmpty() || w in it.weeks) }
+                    }
+                }
+                val bottomRows = (bottomCount + 4) / 5 + (partnerBottomCount + 4) / 5
+                if (bottomRows > 0) {
                     Column {
                         repeat(bottomRows) { r ->
                             Box(Modifier.height(slotH * 0.78f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1201,6 +1317,17 @@ fun TimetableView(
                 }
                 val byDay = remember(inWeek) { inWeek.groupBy { it.day } }
                 val othersByDay = remember(otherWeek) { otherWeek.groupBy { it.day } }
+                // 情侣课表：按日历日期把我的周次换算成 TA 的周次，再取 TA 这一周要上的课
+                val partnerWeek = remember(partner?.termStartMonday, schedule.termStartMonday, week) {
+                    partner?.let {
+                        CoupleCode.partnerWeek(schedule.termStartMonday, it.termStartMonday, week)
+                    }
+                }
+                val partnerInWeek = remember(partner, showPartner, partnerWeek) {
+                    if (!showPartner || partner == null || partnerWeek == null) emptyList()
+                    else partner.courses.filter { it.weeks.isEmpty() || partnerWeek in it.weeks }
+                }
+                val partnerByDay = remember(partnerInWeek) { partnerInWeek.groupBy { it.day } }
                 val dates = remember(schedule.termStartMonday, week, startSunday) {
                     weekDates(schedule.termStartMonday, week, startSunday)
                 }
@@ -1211,12 +1338,13 @@ fun TimetableView(
                     Column(Modifier.fillMaxWidth()) {
                         Row(Modifier.fillMaxWidth().testTag("gridBody")) {
                             for ((i, d) in dayCols.withIndex()) {
-                                Column(
+                                Box(
                                     Modifier
                                         .weight(1f)
                                         .height(slotH * 11)
                                         .background(if (dates.getOrNull(i) == today) th.todayTint else Color.Transparent)
                                 ) {
+                                    Column(Modifier.fillMaxSize()) {
                                     // 键里必须带 d（星期几）：一周起点切换时每列位置对应的 d 变了，
                                     // 只按 week/inWeek 缓存会返回旧列的课（表现为"日期条换了、课表不动"）
                                     for (seg in remember(d, week, inWeek, otherWeek) {
@@ -1311,6 +1439,24 @@ fun TimetableView(
                                             }
                                         }
                                     }
+                                    }
+                                    // 情侣课表：TA 的课叠加在本列。
+                                    // 与我的课同时段时只占右半边，我的课和 TA 的课两张卡都看得见。
+                                    if (showPartner && partner != null) {
+                                        for (pc in partnerByDay[d].orEmpty()) {
+                                            val overlapOwn = (byDay[d] ?: emptyList()).any { oc ->
+                                                oc.startPeriod <= pc.endPeriod && pc.startPeriod <= oc.endPeriod
+                                            }
+                                            PartnerCourseBlock(
+                                                course = pc,
+                                                overlapOwn = overlapOwn,
+                                                slotH = slotH,
+                                                th = th,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                onClick = { onPartnerClick(pc) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1321,7 +1467,11 @@ fun TimetableView(
                         val weekBottom = remember(schedule.courses, week) {
                             schedule.courses.filter { it.day == 0 && (it.weeks.isEmpty() || week in it.weeks) }
                         }
-                        if (weekBottom.isNotEmpty()) {
+                        // TA 的整周安排（实习/实验）也铺在同一行，玫瑰色卡片 + ❤️ 区分
+                        val partnerBottom = remember(partnerInWeek, showPartner) {
+                            if (showPartner) partnerInWeek.filter { it.day == 0 } else emptyList()
+                        }
+                        if (weekBottom.isNotEmpty() || partnerBottom.isNotEmpty()) {
                             // 周日为起点时：周日占第 1 列 → 周一到周五整体右移 1 列，周六收尾
                             val leadCols = if (startSunday) 1f else 0f
                             val trailCols = if (startSunday) 1f else 2f
@@ -1366,6 +1516,29 @@ fun TimetableView(
                                                         color = color.second.copy(alpha = 0.7f),
                                                         maxLines = 1, overflow = TextOverflow.Ellipsis
                                                     )
+                                                }
+                                            }
+                                        }
+                                        if (trailCols > 0f) Spacer(Modifier.weight(trailCols))
+                                    }
+                                }
+                                // TA 的整周安排：同样横跨周一~周五，玫瑰色底 + ❤️
+                                for (rowCards in partnerBottom.chunked(5)) {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(slotH * 0.78f)
+                                            .padding(vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (leadCols > 0f) Spacer(Modifier.weight(leadCols))
+                                        Row(
+                                            Modifier.weight(5f).fillMaxHeight(),
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            for (b in rowCards) {
+                                                PartnerBottomCard(b, th, Modifier.weight(1f)) {
+                                                    onPartnerClick(b)
                                                 }
                                             }
                                         }
@@ -1419,6 +1592,449 @@ private fun daySegments(list: List<Course>, sub: List<Course> = emptyList()): Li
         filled.add(seg)
     }
     return filled
+}
+
+/**
+ * 情侣课表：TA 的课程块叠加在我的课网格上。
+ * 与我的课同时段时改成底部横条（overlapOwn），我的课名在上半部分仍完整可见。
+ */
+@Composable
+private fun PartnerCourseBlock(
+    course: Course,
+    overlapOwn: Boolean,
+    slotH: androidx.compose.ui.unit.Dp,
+    th: AppColors,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val colors = partnerCardColors(th.dark)
+    val span = (course.endPeriod - course.startPeriod + 1).coerceAtLeast(1)
+    val fullH = slotH * span - 4.dp
+    // 与我的课同时段时：不缩窄（一格只有约 48dp，缩一半连课名都显示不全），
+    // 改成“底部横条”盖在我的课下半部分——我的课名在上半部分仍完整可见。
+    val blockH = if (overlapOwn) (slotH * span * 0.5f).coerceIn(24.dp, 64.dp) else fullH
+    val top = slotH * (course.startPeriod - 1) +
+        if (overlapOwn) (fullH - blockH).coerceAtLeast(0.dp) else 0.dp
+    Box(
+        modifier
+            .offset(y = top)
+            .padding(horizontal = 1.dp, vertical = 2.dp)
+            .height(blockH)
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.first.copy(alpha = 0.93f))
+            .border(
+                if (overlapOwn) 2.dp else 1.5.dp,
+                PARTNER_TINT.copy(alpha = 0.8f),
+                RoundedCornerShape(10.dp)
+            )
+            .testTag("partner:${course.id}")
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 3.dp)
+    ) {
+        Column {
+            Text(
+                "❤️ ${course.name}",
+                fontSize = 8.5.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold,
+                color = colors.second,
+                maxLines = when {
+                    overlapOwn -> if (blockH >= 44.dp) 2 else 1
+                    span >= 2 -> 2
+                    else -> 1
+                },
+                overflow = TextOverflow.Ellipsis
+            )
+            val sub = buildList {
+                if (course.location.isNotBlank()) add(course.location)
+                if (course.teacher.isNotBlank()) add(course.teacher)
+            }.joinToString(" · ")
+            if (sub.isNotEmpty() && (!overlapOwn || blockH >= 34.dp)) {
+                Text(
+                    sub, fontSize = 7.sp, lineHeight = 8.5.sp,
+                    color = colors.second.copy(alpha = 0.78f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+/** 列表视图里 TA 的课程卡片（玫瑰色底，点开只读详情） */
+@Composable
+fun PartnerCourseCard(c: Course, campus: String, th: AppColors, onClick: () -> Unit) {
+    val colors = partnerCardColors(th.dark)
+    val times = CampusTimes.times(campus)
+    val t1 = c.startTime.ifEmpty { times[c.startPeriod]?.first ?: "" }
+    val t2 = c.endTime.ifEmpty { times[c.endPeriod]?.second ?: "" }
+    val span = if (c.startPeriod == c.endPeriod) "第${c.startPeriod}节"
+    else "第${c.startPeriod}-${c.endPeriod}节"
+    Card(
+        Modifier.padding(bottom = 8.dp).fillMaxWidth().clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.first)
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text(
+                "❤️ ${c.name}", fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                color = colors.second, maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(4.dp))
+            val info = buildList {
+                add("⏰ $span" + if (t1.isNotEmpty() && t2.isNotEmpty()) "（$t1-$t2）" else "")
+                if (c.location.isNotEmpty()) add("📍 ${c.location}")
+                if (c.teacher.isNotEmpty()) add("👨‍🏫 ${c.teacher}")
+                add("🗓️ ${weekLabel(c.weeks)}")
+            }
+            info.forEach {
+                Text(
+                    it, fontSize = 11.5.sp, lineHeight = 16.sp,
+                    color = colors.second.copy(alpha = 0.85f)
+                )
+            }
+        }
+    }
+}
+
+/** 网格底部「安排」行里 TA 的整周课程卡（实习/实验） */
+@Composable
+fun PartnerBottomCard(b: Course, th: AppColors, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val colors = partnerCardColors(th.dark)
+    Column(
+        modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.first)
+            .border(1.dp, PARTNER_TINT.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 5.dp, vertical = 3.dp)
+    ) {
+        Text(
+            "❤️ ${b.name}", fontSize = 9.5.sp, lineHeight = 11.sp,
+            fontWeight = FontWeight.SemiBold, color = colors.second,
+            maxLines = 2, overflow = TextOverflow.Ellipsis
+        )
+        val sub = buildList {
+            if (b.teacher.isNotBlank()) add(b.teacher)
+            add(weekLabel(b.weeks))
+        }.joinToString(" · ")
+        Text(
+            sub, fontSize = 8.sp, lineHeight = 9.sp,
+            color = colors.second.copy(alpha = 0.7f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** TA 的课程详情：只读，不提供编辑/删除 */
+@Composable
+fun PartnerCourseDialog(partner: PartnerSchedule, c: Course, th: AppColors, onDismiss: () -> Unit) {
+    val times = CampusTimes.times(partner.campus)
+    val timeText = if (c.day == 0) {
+        if (c.isLab) "整周安排（实验）" else "整周安排（实习）"
+    } else {
+        val t1 = c.startTime.ifEmpty { times[c.startPeriod]?.first ?: "" }
+        val t2 = c.endTime.ifEmpty { times[c.endPeriod]?.second ?: "" }
+        val span = if (c.startPeriod == c.endPeriod) "第${c.startPeriod}节"
+        else "第${c.startPeriod}-${c.endPeriod}节"
+        "${dayName(c.day)} $span" + if (t1.isNotEmpty() && t2.isNotEmpty()) " · $t1-$t2" else ""
+    }
+    MacDialog(color = th.surface, onDismissRequest = onDismiss) { close ->
+        Column(Modifier.fillMaxWidth()) {
+            DialogHeader(th, "${partner.name} 的课", "❤️")
+            Spacer(Modifier.height(10.dp))
+            InfoRow("📚", "课程", c.name, th)
+            InfoRow("👨‍🏫", "老师", c.teacher, th)
+            InfoRow("📍", "教室", c.location, th)
+            InfoRow("⏰", "时间", timeText, th)
+            InfoRow("🗓️", "周次", weekLabel(c.weeks), th)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "这是 TA 的课表内容，只读；不会影响你自己的课表。",
+                fontSize = 11.sp, lineHeight = 15.sp, color = th.textSecondary
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Button(onClick = close) { Text("关闭") }
+            }
+        }
+    }
+}
+
+/**
+ * 情侣课表绑定/管理弹窗：
+ * 1) 我的情侣码：昵称 + 一键复制/分享；
+ * 2) 导入 TA 的情侣码：粘贴整段文字即可绑定；
+ * 3) 已绑定时可开关叠加显示、解除绑定。
+ * 全程只读写本机 SharedPreferences，不发起任何网络请求。
+ */
+@Composable
+fun CoupleDialog(
+    schedule: Schedule,
+    th: AppColors,
+    onDismiss: () -> Unit,
+    onChanged: () -> Unit
+) {
+    val context = LocalContext.current
+    var myName by remember { mutableStateOf(Repository.coupleMyName.ifBlank { "我" }) }
+    var partner by remember { mutableStateOf(Repository.partner()) }
+    var coupleView by remember { mutableStateOf(Repository.coupleView) }
+    var importText by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirmUnbind by remember { mutableStateOf(false) }
+
+    val myCode = remember(
+        schedule.term, schedule.termStartMonday, schedule.campus, schedule.courses, myName
+    ) { CoupleCode.encode(myName, schedule) }
+
+    fun persistName() {
+        Repository.coupleMyName = myName.trim().ifBlank { "我" }
+    }
+
+    MacDialog(color = th.surface, onDismissRequest = onDismiss) { close ->
+        Column {
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    DialogHeader(th, "情侣课表", "❤️")
+                    Spacer(Modifier.weight(1f))
+                    Text("仅存本机", fontSize = 10.sp, color = th.textSecondary)
+                }
+                Text(
+                    "把你的课表变成情侣码发给 TA，同时导入 TA 的情侣码，" +
+                        "就能在同一张课表里看到彼此的课。",
+                    fontSize = 11.5.sp, lineHeight = 16.sp, color = th.textSecondary,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                )
+
+                val bound = partner
+                if (bound != null) {
+                    SectionTitle("已绑定", th.accent, "💑")
+                    SettingsCard(th) {
+                        SettingsRow(
+                            th, "❤️", PARTNER_TINT, "${bound.name} 的课表",
+                            subtitle = "${bound.courses.size} 门课" +
+                                if (bound.term.isNotBlank()) " · ${bound.term}" else ""
+                        )
+                        SettingsDivider(th)
+                        SettingsSwitchRow(
+                            th, "👀", PARTNER_TINT, "在课表中显示 TA 的课",
+                            coupleView,
+                            { on ->
+                                coupleView = on
+                                Repository.coupleView = on
+                                onChanged()
+                            },
+                            subtitle = "粉色卡片 = TA 的课；同时段时并排显示"
+                        )
+                        SettingsDivider(th)
+                        if (!confirmUnbind) {
+                            SettingsRow(
+                                th, "🗑️", dangerRed(th), "解除绑定",
+                                subtitle = "清除本机保存的 TA 的课表",
+                                onClick = { confirmUnbind = true }
+                            ) { SettingsChevron(th) }
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .testTag("coupleUnbindConfirm"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "确定解除绑定？", fontSize = 12.sp, color = dangerRed(th),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { confirmUnbind = false },
+                                    modifier = Modifier.testTag("coupleUnbindCancel")
+                                ) {
+                                    Text("取消", fontSize = 12.sp, color = th.textSecondary)
+                                }
+                                TextButton(
+                                    onClick = {
+                                        Repository.clearPartner()
+                                        partner = null
+                                        coupleView = false
+                                        confirmUnbind = false
+                                        onChanged()
+                                        Toast.makeText(context, "已解除情侣课表绑定", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.testTag("coupleUnbindOk")
+                                ) { Text("解除", fontSize = 12.sp, color = dangerRed(th)) }
+                            }
+                        }
+                    }
+                }
+
+                SectionTitle("我的情侣码", th.accent, "💌")
+                SettingsCard(th) {
+                    SettingField(
+                        th, "📛", myName,
+                        { myName = it.take(12); persistName() },
+                        "我的昵称（TA 会看到）"
+                    )
+                    SettingsDivider(th)
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                        Text(
+                            "情侣码（${schedule.courses.size} 门课）",
+                            fontSize = 11.sp, color = th.textSecondary
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        // 只展示码的开头（完整内容点复制/分享），避免只读输入框内部滚动抢走弹窗手势
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, th.divider, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            if (schedule.courses.isEmpty()) {
+                                Text(
+                                    "导入课表后这里会生成你的情侣码",
+                                    fontSize = 10.sp, lineHeight = 14.sp, color = th.textSecondary
+                                )
+                            } else {
+                                Text(
+                                    myCode, fontSize = 10.sp, lineHeight = 14.sp,
+                                    color = th.textPrimary, maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (schedule.courses.isEmpty()) {
+                            Text(
+                                "你还没有课表，先去导入/添加课程，情侣码才有内容",
+                                fontSize = 10.sp, color = dangerRed(th),
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // 空课表时码里没有任何课程，导入端会直接拒绝——这里也禁用，免得发出去对方用不了
+                            val canShare = schedule.courses.isNotEmpty()
+                            OutlinedButton(
+                                enabled = canShare,
+                                onClick = {
+                                    persistName()
+                                    ShareUtil.copy(context, myCode)
+                                    Toast.makeText(context, "情侣码已复制", Toast.LENGTH_SHORT).show()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("coupleCopy")
+                            ) { Text("复制", fontSize = 12.sp) }
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(
+                                enabled = canShare,
+                                onClick = {
+                                    persistName()
+                                    ShareUtil.shareText(
+                                        context, CoupleCode.shareText(myCode), "把情侣码发给 TA"
+                                    )
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("coupleShare")
+                            ) { Text("分享给 TA", fontSize = 12.sp) }
+                            Spacer(Modifier.weight(1f))
+                            Text("不含账号密码/备忘录", fontSize = 9.5.sp, color = th.textSecondary)
+                        }
+                    }
+                }
+
+                SectionTitle("导入 TA 的情侣码", th.accent, "📥")
+                SettingsCard(th) {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                        // 按钮放在输入框【上方】：输入长码时键盘弹起会盖住下方内容，
+                        // 按钮在下面时用户得先收键盘才能点到"绑定"（实测踩到）。
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                onClick = {
+                                    val cm = context.getSystemService(
+                                        android.content.Context.CLIPBOARD_SERVICE
+                                    ) as? android.content.ClipboardManager
+                                    val txt = cm?.primaryClip
+                                        ?.takeIf { it.itemCount > 0 }
+                                        ?.getItemAt(0)
+                                        ?.coerceToText(context)?.toString().orEmpty()
+                                    if (txt.isBlank()) {
+                                        Toast.makeText(context, "剪贴板是空的", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        importText = txt
+                                        error = null
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) { Text("从剪贴板粘贴", fontSize = 12.sp) }
+                            Spacer(Modifier.weight(1f))
+                            Button(
+                                enabled = importText.isNotBlank(),
+                                onClick = {
+                                    val p = Repository.savePartnerCode(importText)
+                                    if (p == null) {
+                                        error = "情侣码无效：请确认完整复制了 NJFUCP1: 开头的一整段"
+                                    } else {
+                                        persistName()
+                                        Repository.coupleView = true
+                                        partner = p
+                                        coupleView = true
+                                        importText = ""
+                                        error = null
+                                        onChanged()
+                                        Toast.makeText(
+                                            context, "已绑定 ${p.name} 的课表", Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier.testTag("coupleBind")
+                            ) { Text("绑定") }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = importText,
+                            onValueChange = { importText = it; error = null },
+                            placeholder = {
+                                Text("粘贴 TA 发来的「NJFUCP1:…」整段文字", fontSize = 12.sp)
+                            },
+                            minLines = 3,
+                            maxLines = 5,
+                            shape = RoundedCornerShape(10.dp),
+                            textStyle = LocalTextStyle.current.copy(
+                                fontSize = 11.sp, color = th.textPrimary
+                            ),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = th.accent,
+                                unfocusedBorderColor = th.divider,
+                                cursorColor = th.accent
+                            ),
+                            modifier = Modifier.fillMaxWidth().testTag("coupleImportField")
+                        )
+                        error?.let {
+                            Text(
+                                it, fontSize = 11.sp, color = dangerRed(th),
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    "情侣码只包含课表内容（课程名/老师/教室/节次/周次），不含账号、密码和备忘录；" +
+                        "在本机生成，不经过任何服务器。",
+                    fontSize = 10.sp, lineHeight = 14.sp, color = th.textSecondary,
+                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Button(onClick = close) { Text("完成") }
+            }
+        }
+    }
 }
 
 /** 空白格点开的"手动添加课程"：可视化选时段（可多选组合）+ 每周/单周/双周/仅本周 */
@@ -1904,7 +2520,11 @@ fun SettingsDialog(
     schedule: Schedule,
     th: AppColors,
     onDone: () -> Unit,
-    onShowTutorial: () -> Unit = {}
+    onShowTutorial: () -> Unit = {},
+    partner: PartnerSchedule? = null,
+    coupleOn: Boolean = false,
+    onOpenCouple: () -> Unit = {},
+    onToggleCouple: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     var user by remember { mutableStateOf(Repository.user) }
@@ -2094,6 +2714,27 @@ fun SettingsDialog(
                     SettingsDivider(th)
                     SettingsSwitchRow(th, "👀", SETTING_TINTS[1], "显示非本周课程", showOther, { showOther = it },
                         subtitle = "其他周的课半透明显示")
+                }
+
+                SectionTitle("情侣课表", th.accent, "❤️")
+                SettingsCard(th) {
+                    SettingsRow(
+                        th, "💌", PARTNER_TINT,
+                        if (partner != null) "已绑定：${partner.name}" else "绑定 TA 的课表",
+                        subtitle = if (partner != null)
+                            "${partner.courses.size} 门课 · 点此查看/更新/解除绑定"
+                        else
+                            "交换情侣码，在同一张课表里看到彼此的课",
+                        onClick = onOpenCouple
+                    ) { SettingsChevron(th) }
+                    if (partner != null) {
+                        SettingsDivider(th)
+                        SettingsSwitchRow(
+                            th, "👀", PARTNER_TINT, "在课表中显示 TA 的课",
+                            coupleOn, onToggleCouple,
+                            subtitle = "粉色卡片 = TA 的课；同时段时并排显示"
+                        )
+                    }
                 }
 
                 SectionTitle("背景图片", th.accent, "🖼️")

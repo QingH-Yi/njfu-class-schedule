@@ -36,6 +36,18 @@ data class Schedule(
 /** 解析结果 */
 data class ParseResult(val term: String, val courses: List<Course>)
 
+/**
+ * 情侣课表：从 TA 的情侣码解析出来的课表（只存本机）。
+ * termStartMonday 保留 TA 自己的第一周周一，用于和我的周次按日期对齐。
+ */
+data class PartnerSchedule(
+    val name: String = "TA",
+    val term: String = "",
+    val termStartMonday: String = "",
+    val campus: String = "xz",
+    val courses: List<Course> = emptyList()
+)
+
 /** 三校区作息时间（"节次" -> "HH:mm"） */
 object CampusTimes {
     val XZ = mapOf(

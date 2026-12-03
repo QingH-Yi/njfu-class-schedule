@@ -609,6 +609,43 @@ object Repository {
         get() = sp.getInt("bg_dim", 60)
         set(v) { sp.edit().putInt("bg_dim", v.coerceIn(0, 100)).apply() }
 
+    // ---- 情侣课表 ----
+    /** TA 的情侣码原文（规范化后的 NJFUCP1:…，仅存本机）。空 = 未绑定 */
+    var coupleCode: String
+        get() = sp.getString("couple_code", "") ?: ""
+        set(v) { sp.edit().putString("couple_code", v).apply() }
+
+    /** 是否在课表里叠加显示 TA 的课（默认开启；解除绑定时关闭） */
+    var coupleView: Boolean
+        get() = sp.getBoolean("couple_view", true)
+        set(v) { sp.edit().putBoolean("couple_view", v).apply() }
+
+    /** 生成情侣码时用的我的昵称（TA 导入后看到的名字） */
+    var coupleMyName: String
+        get() = sp.getString("couple_my_name", "") ?: ""
+        set(v) { sp.edit().putString("couple_my_name", v.take(20)).apply() }
+
+    /** 解析已绑定的情侣码；未绑定/内容损坏时返回 null（不会抛异常） */
+    fun partner(): PartnerSchedule? {
+        val code = coupleCode
+        if (code.isBlank()) return null
+        return CoupleCode.decode(code)
+    }
+
+    /** 绑定 TA 的情侣码（先规范化并校验，成功才落盘） */
+    fun savePartnerCode(raw: String): PartnerSchedule? {
+        val norm = CoupleCode.normalize(raw) ?: return null
+        val p = CoupleCode.decode(norm) ?: return null
+        coupleCode = norm
+        return p
+    }
+
+    /** 解除情侣课表绑定 */
+    fun clearPartner() {
+        sp.edit().remove("couple_code").apply()
+        coupleView = false
+    }
+
     fun hasCredentials(): Boolean = user.isNotEmpty() && savedPass && pass.isNotEmpty()
 
     /** HTTP 抓取器的会话 Cookie（跨启动持久化，命中时 0.2s 直接抓） */

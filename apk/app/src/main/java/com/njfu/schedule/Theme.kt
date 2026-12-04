@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -76,25 +78,150 @@ data class AppColors(
 private fun makeHslPalette(
     hues: List<Float>, sat: Float, bgLight: Float, txtLight: Float
 ): List<Pair<Color, Color>> = hues.map { h ->
-    Color.hsl(h, sat, bgLight) to Color.hsl(h, sat * 0.9f, txtLight)
+    val bg = Color.hsl(h, sat, bgLight)
+    // 文字亮度按色相补偿：HSL 在黄绿区（60~80°）的感知亮度最高，
+    // 固定 txtLight 会让这些卡片对比度不足（实测马卡龙 3.77、珊瑚 3.74，低于 4.5）。
+    // 这里逐步压深文字直到对比度达标——只在需要的色相上动，视觉变化很小。
+    val txtSat = sat * 0.9f
+    var l = txtLight
+    while (l > 0.05f && contrastRatio(bg, Color.hsl(h, txtSat, l)) < MIN_CARD_CONTRAST) {
+        l -= 0.01f
+    }
+    bg to Color.hsl(h, txtSat, l)
+}
+
+/** WCAG 相对亮度对比度（1..21） */
+private fun contrastRatio(a: Color, b: Color): Double {
+    val la = a.luminance() + 0.05
+    val lb = b.luminance() + 0.05
+    return if (la > lb) la / lb else lb / la
+}
+
+/** 课程卡片文字对底色的最低对比度（正文可读线，WCAG AA = 4.5） */
+private const val MIN_CARD_CONTRAST = 4.5
+
+/**
+ * 深色模式的卡片配色：保留色相，把亮度压下来、文字提亮。
+ * 浅色模式直接用 makeHslPalette 的结果（亮度 0.85~0.9）；深色下那套会非常刺眼，
+ * 而且和深色背景不协调——这是 v2.11 之前"深色模式卡片发白"的根因。
+ */
+private fun makeDarkPalette(
+    hues: List<Float>, sat: Float
+): List<Pair<Color, Color>> = hues.map { h ->
+    val bg = Color.hsl(h, sat * 0.55f, 0.30f)
+    val txtSat = sat * 0.75f
+    var l = 0.80f
+    while (l < 0.97f && contrastRatio(bg, Color.hsl(h, txtSat, l)) < MIN_CARD_CONTRAST) {
+        l += 0.01f
+    }
+    bg to Color.hsl(h, txtSat, l)
 }
 
 // 均匀分布 20 个色相
 private val EVEN_HUES = (0..19).map { it * 18f }
 
-private val MACARON = makeHslPalette(EVEN_HUES, 0.45f, 0.88f, 0.35f)
-private val SEA = makeHslPalette(EVEN_HUES.map { (it + 180f) % 360f }, 0.40f, 0.85f, 0.32f)
-private val SAKURA = makeHslPalette(EVEN_HUES.map { (it * 0.6f + 320f) % 360f }, 0.42f, 0.88f, 0.35f)
-private val MATCHA = makeHslPalette(EVEN_HUES.map { (it * 0.4f + 70f) % 360f }, 0.38f, 0.86f, 0.32f)
-private val LAVENDER = makeHslPalette(EVEN_HUES.map { (it * 0.3f + 260f) % 360f }, 0.35f, 0.87f, 0.34f)
-private val CORAL = makeHslPalette(EVEN_HUES.map { (it * 0.5f + 10f) % 360f }, 0.48f, 0.87f, 0.34f)
-
-val PALETTE_NAMES = listOf("马卡龙", "海盐", "樱花", "抹茶", "薰衣草", "珊瑚")
-val PALETTES = listOf(MACARON, SEA, SAKURA, MATCHA, LAVENDER, CORAL)
-private val PALETTE_ACCENTS = listOf(
-    Color(0xFFE8919E), Color(0xFF2E8FA8), Color(0xFFB4548A), Color(0xFF5E8A3A),
-    Color(0xFF7E5EA6), Color(0xFFD4735E)
+/**
+ * 一套完整主题：不仅有卡片色，还有配套的背景/表面/文字/强调色。
+ * 早期版本背景写死成暖米色，切到冷色系时背景不跟着变，色调割裂；
+ * 现在背景是主题的一部分。
+ */
+private data class ThemeDef(
+    val name: String,
+    val hues: List<Float>,
+    val sat: Float,        // 卡片饱和度
+    val bgLight: Float,    // 卡片亮度（浅色模式）
+    val txtLight: Float,   // 卡片文字亮度
+    val accent: Color,
+    // 浅色模式的界面底色
+    val bg: Color,
+    val surface: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val divider: Color
 )
+
+private val MACARON = ThemeDef(
+    "马卡龙", EVEN_HUES, 0.45f, 0.88f, 0.35f, Color(0xFFE8919E),
+    bg = Color(0xFFFDF8F1), surface = Color(0xFFFFF7EE),
+    textPrimary = Color(0xFF5A4A40), textSecondary = Color(0xFFA08D7C), divider = Color(0xFFF0E5D8)
+)
+private val SEA = ThemeDef(
+    "海盐", EVEN_HUES.map { (it + 180f) % 360f }, 0.40f, 0.85f, 0.32f, Color(0xFF2E8FA8),
+    bg = Color(0xFFFDF8F1), surface = Color(0xFFFFF7EE),
+    textPrimary = Color(0xFF5A4A40), textSecondary = Color(0xFFA08D7C), divider = Color(0xFFF0E5D8)
+)
+private val SAKURA = ThemeDef(
+    "樱花", EVEN_HUES.map { (it * 0.6f + 320f) % 360f }, 0.42f, 0.88f, 0.35f, Color(0xFFB4548A),
+    bg = Color(0xFFFDF8F1), surface = Color(0xFFFFF7EE),
+    textPrimary = Color(0xFF5A4A40), textSecondary = Color(0xFFA08D7C), divider = Color(0xFFF0E5D8)
+)
+private val MATCHA = ThemeDef(
+    "抹茶", EVEN_HUES.map { (it * 0.4f + 70f) % 360f }, 0.38f, 0.86f, 0.32f, Color(0xFF5E8A3A),
+    bg = Color(0xFFFDF8F1), surface = Color(0xFFFFF7EE),
+    textPrimary = Color(0xFF5A4A40), textSecondary = Color(0xFFA08D7C), divider = Color(0xFFF0E5D8)
+)
+private val LAVENDER = ThemeDef(
+    "薰衣草", EVEN_HUES.map { (it * 0.3f + 260f) % 360f }, 0.35f, 0.87f, 0.34f, Color(0xFF7E5EA6),
+    bg = Color(0xFFFDF8F1), surface = Color(0xFFFFF7EE),
+    textPrimary = Color(0xFF5A4A40), textSecondary = Color(0xFFA08D7C), divider = Color(0xFFF0E5D8)
+)
+private val CORAL = ThemeDef(
+    "珊瑚", EVEN_HUES.map { (it * 0.5f + 10f) % 360f }, 0.48f, 0.87f, 0.34f, Color(0xFFD4735E),
+    bg = Color(0xFFFDF8F1), surface = Color(0xFFFFF7EE),
+    textPrimary = Color(0xFF5A4A40), textSecondary = Color(0xFFA08D7C), divider = Color(0xFFF0E5D8)
+)
+
+// ── v2.11 新增 4 套：风格差异明显，不是只换色相 ──
+// 现有 6 套的饱和度都在 0.35~0.48、亮度都在 0.85~0.88，切换时只有细微色相变化；
+// 新增的分别在饱和度、色调、背景色上做出区别，一眼能分辨。
+
+/** 晨雾：灰调低饱和，护眼耐看——饱和度只有 0.16，和马卡龙那种"糖果色"完全不同 */
+private val MIST = ThemeDef(
+    "晨雾",
+    listOf(210f, 220f, 200f, 190f, 230f, 240f, 180f, 215f, 205f, 225f,
+           195f, 235f, 185f, 220f, 210f, 200f, 230f, 190f, 215f, 205f),
+    0.16f, 0.90f, 0.36f, Color(0xFF5B7C99),
+    bg = Color(0xFFF4F6F8), surface = Color(0xFFFBFCFD),
+    textPrimary = Color(0xFF44505C), textSecondary = Color(0xFF8592A0), divider = Color(0xFFE3E8EC)
+)
+
+/** 奶油：暖黄高亮，柔和亲切 */
+private val CREAM = ThemeDef(
+    "奶油",
+    listOf(40f, 48f, 35f, 52f, 44f, 30f, 56f, 42f, 38f, 50f,
+           46f, 32f, 54f, 40f, 36f, 48f, 44f, 34f, 50f, 42f),
+    0.42f, 0.90f, 0.34f, Color(0xFFD9A441),
+    bg = Color(0xFFFFFBF2), surface = Color(0xFFFFFDF8),
+    textPrimary = Color(0xFF5C4C30), textSecondary = Color(0xFFA89774), divider = Color(0xFFF2E8D5)
+)
+
+/** 薄荷：清爽绿调，透气感 */
+private val MINT = ThemeDef(
+    "薄荷",
+    listOf(150f, 165f, 140f, 170f, 155f, 145f, 175f, 160f, 150f, 168f,
+           142f, 172f, 158f, 148f, 165f, 152f, 170f, 146f, 160f, 155f),
+    0.42f, 0.87f, 0.30f, Color(0xFF3FA37A),
+    bg = Color(0xFFF3FAF6), surface = Color(0xFFFAFEFC),
+    textPrimary = Color(0xFF3D5A4C), textSecondary = Color(0xFF7C9B8B), divider = Color(0xFFDCEBE3)
+)
+
+/** 暮色：紫蓝沉静 */
+private val DUSK = ThemeDef(
+    "暮色",
+    listOf(255f, 270f, 240f, 285f, 260f, 245f, 290f, 265f, 250f, 275f,
+           242f, 280f, 258f, 248f, 272f, 262f, 282f, 246f, 268f, 256f),
+    0.38f, 0.88f, 0.33f, Color(0xFF7A63C7),
+    bg = Color(0xFFF7F5FB), surface = Color(0xFFFDFCFF),
+    textPrimary = Color(0xFF4A4460), textSecondary = Color(0xFF8C87A3), divider = Color(0xFFE8E4F0)
+)
+
+private val THEME_DEFS = listOf(MACARON, SEA, SAKURA, MATCHA, LAVENDER, CORAL, MIST, CREAM, MINT, DUSK)
+
+val PALETTE_NAMES = THEME_DEFS.map { it.name }
+
+/** 色板预览用的卡片色（浅色模式），设置页的色点画的就是它 */
+val PALETTES: List<List<Pair<Color, Color>>> =
+    THEME_DEFS.map { makeHslPalette(it.hues, it.sat, it.bgLight, it.txtLight) }
 
 val COURSE_COLOR_HUES = listOf(
     0f,     // 红
@@ -143,25 +270,55 @@ fun paletteFromHue(hue: Float): List<Pair<Color, Color>> =
 
 fun appColors(dark: Boolean, paletteId: Int, customHue: Int): AppColors {
     val useCustom = customHue in 0..359
-    val idx = paletteId.coerceIn(0, PALETTES.lastIndex)
-    val cardColors = if (useCustom) paletteFromHue(customHue.toFloat()) else PALETTES[idx]
-    val accent = if (useCustom) Color.hsl(customHue.toFloat(), 0.55f, 0.5f) else PALETTE_ACCENTS[idx]
+    val idx = paletteId.coerceIn(0, THEME_DEFS.lastIndex)
+    val def = THEME_DEFS[idx]
+    val accent = if (useCustom) Color.hsl(customHue.toFloat(), 0.55f, 0.5f) else def.accent
+    // 卡片色：自定义色相走调色板；否则按主题生成，深色模式单独压暗
+    // （v2.11 之前深色也直接用浅色那套，卡片发白刺眼）
+    val cardColors = when {
+        useCustom && dark -> (0..9).map { i ->
+            val h = (customHue.toFloat() + i * 20) % 360f
+            Color.hsl(h, 0.35f, 0.30f) to Color.hsl(h, 0.55f, 0.80f)
+        }
+        useCustom -> paletteFromHue(customHue.toFloat())
+        dark -> makeDarkPalette(def.hues, def.sat)
+        else -> makeHslPalette(def.hues, def.sat, def.bgLight, def.txtLight)
+    }
     return if (dark) {
+        // 深色背景带一点主题色调（按强调色的色相压到很暗），否则所有主题深色模式都是同一个暖棕
+        val h = accentToHue(accent)
         AppColors(
             dark = true,
-            bg = Color(0xFF211D19), surface = Color(0xFF2C2721),
-            textPrimary = Color(0xFFEFE6DB), textSecondary = Color(0xFFB3A493),
-            divider = Color(0xFF3B342C), accent = accent,
+            bg = Color.hsl(h, 0.10f, 0.11f),
+            surface = Color.hsl(h, 0.10f, 0.16f),
+            textPrimary = Color.hsl(h, 0.20f, 0.92f),
+            textSecondary = Color.hsl(h, 0.12f, 0.68f),
+            divider = Color.hsl(h, 0.10f, 0.22f),
+            accent = accent,
             todayTint = accent.copy(alpha = 0.16f), cardColors = cardColors
         )
     } else {
+        // 浅色：背景/表面/文字跟随主题（旧版写死暖米色，换冷色系时背景不跟着变）
         AppColors(
             dark = false,
-            bg = Color(0xFFFDF8F1), surface = Color(0xFFFFF7EE),
-            textPrimary = Color(0xFF6B584C), textSecondary = Color(0xFFA08D7C),
-            divider = Color(0xFFF0E5D8), accent = accent,
+            bg = def.bg, surface = def.surface,
+            textPrimary = def.textPrimary, textSecondary = def.textSecondary,
+            divider = def.divider, accent = accent,
             todayTint = accent.copy(alpha = 0.13f), cardColors = cardColors
         )
+    }
+}
+
+/** 取强调色的色相（度），用于给深色背景/文字带上主题色调 */
+private fun accentToHue(c: Color): Float {
+    val r = c.red; val g = c.green; val b = c.blue
+    val max = maxOf(r, g, b); val min = minOf(r, g, b)
+    if (max == min) return 30f   // 灰阶兜底给暖色
+    val d = max - min
+    return when (max) {
+        r -> (60f * ((g - b) / d) + 360f) % 360f
+        g -> 60f * ((b - r) / d) + 120f
+        else -> 60f * ((r - g) / d) + 240f
     }
 }
 
@@ -478,9 +635,12 @@ fun SegmentedControl(
 }
 
 /**
- * 色系选择行：每个色系画成一组小圆点（用该色系的卡片底色），选中的描一圈强调色。
- * 比文字 chip 更直观，也更精致。
- */@Composable
+ * 色系选择：每行 4 个的网格（10 套主题 + 自定义 = 11 格，一行放不下）。
+ * 每个格子画「背景色块 + 3 个卡片色点」——v2.11 起背景也随主题变，
+ * 只画卡片色点看不出晨雾/奶油/薄荷/暮色之间的区别。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun PaletteSwatchRow(
     th: AppColors,
     palettes: List<List<Pair<Color, Color>>>,
@@ -489,62 +649,107 @@ fun PaletteSwatchRow(
     onSelect: (Int) -> Unit,
     onCustom: () -> Unit
 ) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    val cells: List<@Composable () -> Unit> = buildList {
         palettes.forEachIndexed { i, pal ->
-            val on = selectedIndex == i
+            add {
+                val on = selectedIndex == i
+                // 背景色块用该主题的浅色 bg（用第 1 个卡片的浅色近似，够区分色调）
+                val swatchBg = pal.firstOrNull()?.first ?: th.bg
+                Column(
+                    Modifier
+                        .width(72.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelect(i) }
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        Modifier
+                            .size(width = 52.dp, height = 26.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(swatchBg)
+                            .border(
+                                width = if (on) 2.dp else 1.dp,
+                                color = if (on) th.accent else th.divider,
+                                shape = RoundedCornerShape(8.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row {
+                            listOf(0, 3, 6).forEach { k ->
+                                Box(
+                                    Modifier
+                                        .size(11.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(pal[k % pal.size].first)
+                                        .border(1.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
+                                )
+                                if (k != 6) Spacer(Modifier.width(3.dp))
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        names[i], fontSize = 11.sp, maxLines = 1,
+                        color = if (on) th.accent else th.textSecondary,
+                        fontWeight = if (on) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+        // 自定义：彩虹圆点
+        add {
+            val on = selectedIndex == -1
             Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                    .clickable { onSelect(i) }
+                Modifier
+                    .width(72.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onCustom() }
                     .padding(vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Row(Modifier.clip(RoundedCornerShape(20.dp)).padding(2.dp)) {
-                    listOf(0, 2, 4).forEach { k ->
-                        Box(
-                            Modifier
-                                .size(11.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(pal[k % pal.size].first)
-                        )
+                Box(
+                    Modifier
+                        .size(width = 52.dp, height = 26.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(th.bg)
+                        .border(
+                            width = if (on) 2.dp else 1.dp,
+                            color = if (on) th.accent else th.divider,
+                            shape = RoundedCornerShape(8.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row {
+                        listOf(0f, 60f, 120f, 180f, 240f, 300f).forEach { h ->
+                            Box(Modifier.size(6.dp).background(Color.hsl(h, 0.6f, 0.7f)))
+                        }
                     }
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    names[i], fontSize = 10.5.sp, maxLines = 1,
+                    "自定义", fontSize = 11.sp, maxLines = 1,
                     color = if (on) th.accent else th.textSecondary,
                     fontWeight = if (on) FontWeight.Bold else FontWeight.Normal
                 )
             }
         }
-        // 自定义：一个彩虹渐变似的圆点
-        val on = selectedIndex == -1
-        Column(
-            Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                .clickable { onCustom() }
-                .padding(vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                Modifier.size(35.dp).clip(RoundedCornerShape(20.dp)),
-                contentAlignment = Alignment.Center
+    }
+
+    // 每行 4 个，凑不满的用空位补齐，保持左边对齐
+    val rows = cells.chunked(4)
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        rows.forEach { row ->
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row {
-                    listOf(0f, 60f, 120f, 180f, 240f, 300f).forEach { h ->
-                        Box(
-                            Modifier.size(6.dp).background(Color.hsl(h, 0.6f, 0.7f))
-                        )
-                    }
-                }
+                row.forEach { it() }
+                repeat(4 - row.size) { Spacer(Modifier.width(72.dp)) }
             }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "自定义", fontSize = 10.5.sp, maxLines = 1,
-                color = if (on) th.accent else th.textSecondary,
-                fontWeight = if (on) FontWeight.Bold else FontWeight.Normal
-            )
         }
     }
 }

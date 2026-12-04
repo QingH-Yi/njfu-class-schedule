@@ -5,7 +5,7 @@
 零依赖：只用 Python 标准库（http.server + sqlite3 + json）。
 数据存 SQLite 单文件，不需要任何外部服务。
 
-模型（v2，纯投票，没有文字点评）：
+模型（v2，纯投票，没有文字内容）：
   - 维度：(课名, 老师)。同一门课不同老师差别很大，分开统计更准。
   - 每人每门课一票：推荐(2) / 不推荐(1)。再投 = 改票。
   - 匿名：客户端生成随机 UUID 作为 device id，服务端【只存其 SHA-256 哈希】，
@@ -28,6 +28,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -37,8 +38,12 @@ DB_PATH = os.environ.get("DB_PATH", os.path.join(os.path.dirname(os.path.abspath
 
 MAX_NAME = 60
 MAX_TEACHER = 40
-RATE_LIMIT = (60, 10)   # 窗口 60s，最多 10 次
+MAX_VOTERS_PER_COURSE = 2000   # 单门课的投票者上限，防止无限造课名把库撑大
+RATE_LIMIT = (60, 10)          # 窗口 60s，最多 10 次
+MAX_CONCURRENT_CONN = 64       # 并发连接上限（机器 1.7G 内存无 swap，线程多了会 OOM）
 _rate_buckets = {}
+_rate_lock = threading.Lock()
+_active_conns = 0
 
 DEVICE_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
@@ -78,18 +83,28 @@ def hash_device(device: str) -> str:
 
 
 def rate_ok(key: str) -> bool:
-    """固定窗口限流。key 用 device_hash，不存原始 id。"""
+    """固定窗口限流。key 用 device_hash，不存原始 id。
+
+    加锁是因为 ThreadingHTTPServer 是多线程的，dict 读写要保护。
+    每次调用都顺手清掉过期桶——否则攻击者换 device id 就能无限注入 key，
+    机器只有 1.7G 内存且无 swap，这种泄漏迟早 OOM。
+    """
     window, limit = RATE_LIMIT
     now = int(time.time())
-    start, count = _rate_buckets.get(key, (now, 0))
-    if now - start >= window:
-        start, count = now, 0
-    count += 1
-    _rate_buckets[key] = (start, count)
-    if len(_rate_buckets) > 10000:
-        for k, (s, _) in list(_rate_buckets.items()):
-            if now - s >= window:
-                del _rate_buckets[k]
+    with _rate_lock:
+        start, count = _rate_buckets.get(key, (now, 0))
+        if now - start >= window:
+            start, count = now, 0
+        count += 1
+        _rate_buckets[key] = (start, count)
+        # 每次都清过期项（成本 O(n)，n 通常很小；设上限避免极端情况下拖慢请求）
+        if len(_rate_buckets) > 500:
+            for k, (s, _) in list(_rate_buckets.items()):
+                if now - s >= window:
+                    del _rate_buckets[k]
+            # 清完还超硬上限 = 有人在刷：直接整体重置，宁可放过几个也不让内存涨
+            if len(_rate_buckets) > 5000:
+                _rate_buckets.clear()
     return count <= limit
 
 
@@ -208,6 +223,19 @@ class Handler(BaseHTTPRequestHandler):
         if not rate_ok(dh):
             return self._send(429, {"error": "操作太频繁，歇一会儿再试"})
         with db() as c:
+            # 防撑库：攻击者可以用任意课名 + 自己的 device 无限插行。
+            # 这里限制单门课的投票者总数；已投过的人改票不受影响。
+            already = c.execute(
+                "SELECT 1 FROM votes WHERE course=? AND teacher=? AND device_hash=?",
+                (f["course"], f["teacher"], dh),
+            ).fetchone()
+            if not already:
+                n = c.execute(
+                    "SELECT COUNT(*) FROM votes WHERE course=? AND teacher=?",
+                    (f["course"], f["teacher"]),
+                ).fetchone()[0]
+                if n >= MAX_VOTERS_PER_COURSE:
+                    return self._send(429, {"error": "这门课的投票已满"})
             # 一人一票：主键 (course, teacher, device_hash)，再投 = 改票
             c.execute(
                 "INSERT INTO votes (course, teacher, device_hash, recommend, updated_at) "
@@ -221,10 +249,50 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, out)
 
 
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """并发连接有上限的 ThreadingHTTPServer。
+
+    默认实现每个连接起一个线程且不设上限。HTTP/1.1 keep-alive 下，攻击者开一堆
+    连接就能把线程/内存耗尽——这台机器 1.7G 内存、无 swap，OOM 会连累同机的博客。
+    超限时直接拒绝（503），让客户端重试，而不是排队拖垮机器。
+    """
+
+    daemon_threads = True
+    request_queue_size = 32   # 握手队列，别让内核攒太多半开连接
+
+    def process_request(self, request, client_address):
+        global _active_conns
+        with _rate_lock:
+            if _active_conns >= MAX_CONCURRENT_CONN:
+                over = True
+            else:
+                _active_conns += 1
+                over = False
+        if over:
+            try:
+                self.send_error(503, "Server busy")
+            except Exception:
+                pass
+            self.close_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        global _active_conns
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with _rate_lock:
+                _active_conns -= 1
+
+
 def main():
     init_db()
-    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    print(f"[vote-server] listening on :{PORT}  db={DB_PATH}")
+    srv = BoundedThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(
+        f"[vote-server] listening on :{PORT}  db={DB_PATH}  "
+        f"max_conn={MAX_CONCURRENT_CONN}"
+    )
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

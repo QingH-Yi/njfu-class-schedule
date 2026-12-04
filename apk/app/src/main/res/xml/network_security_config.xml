@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   网络安全配置：默认禁止明文 HTTP（教务/统一认证都是 https，不降级）。
-  唯一例外是课程点评服务器——它只有公网 IP 没有域名，申请不到证书，
-  所以单独对这个 IP 放行明文。点评本身是公开内容，不含账号密码。
+  唯一例外是课程投票服务器——它只有公网 IP 没有域名，申请不到证书，
+  所以单独对这个 IP 放行明文。投票只有推荐/不推荐，不含任何用户内容或账号密码。
+
+  注意：这个配置按 host 粒度、不能按端口限制，所以该 IP 上任何端口的 HTTP
+  都会被放行。这是配置粒度的固有限制（Android 不支持 port 级 cleartext 策略）。
+  该 IP 上目前只有 8787 的投票服务是明文的。
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false">

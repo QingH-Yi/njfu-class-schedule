@@ -100,6 +100,9 @@ import java.util.Calendar
 
 val colorTickSignal = mutableIntStateOf(0)
 
+/** 投票后递增：让课程详情里的投票入口行重新拉摘要（投票完返回要看到最新数字） */
+val voteTick = mutableIntStateOf(0)
+
 class MainActivity : ComponentActivity() {
 
     private val refreshSignal = mutableStateOf(0)
@@ -415,7 +418,7 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
     var coupleOn by remember { mutableStateOf(Repository.coupleView) }
     var showCouple by remember { mutableStateOf(false) }
     var partnerDetail by remember { mutableStateOf<Course?>(null) }
-    // 课程点评：从详情弹窗进入，独立弹窗（列表 + 发布）
+    // 课程投票：从详情弹窗进入，独立弹窗（推荐 / 不推荐）
     var reviewTarget by remember { mutableStateOf<Course?>(null) }
     val coupleActive = coupleOn && couplePartner != null
 
@@ -726,9 +729,12 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
         PartnerCourseDialog(pdPartner, pdCourse, th) { partnerDetail = null }
     }
 
-    // 课程点评：按 (课名, 老师) 聚合，发布后立刻可见
+    // 课程投票：按 (课名, 老师) 聚合，投票后立刻可见
     reviewTarget?.let { rc ->
-        ReviewsDialog(course = rc.name, teacher = rc.teacher, th = th) { reviewTarget = null }
+        ReviewsDialog(course = rc.name, teacher = rc.teacher, th = th) {
+            reviewTarget = null
+            voteTick.intValue++   // 关闭时触发入口行重新拉摘要
+        }
     }
 
     detail?.let { c0 ->
@@ -790,7 +796,7 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                     InfoRow("👨‍🏫", "老师", c.teacher.ifEmpty { "——" }, th)
                     InfoRow("🔁", "周次", weekLabel(c.weeks), th)
                     InfoRow("🎓", "学分", c.credit.orEmpty().ifEmpty { "——" }, th)
-                    // 课程点评入口：唯一会上网的功能，只在服务端配好时显示
+                    // 课程投票入口：唯一会上网的功能，只在服务端配好时显示
                     if (ReviewApi.enabled) {
                         Spacer(Modifier.height(8.dp))
                         ReviewEntryRow(c, th) { reviewTarget = c }
@@ -1813,7 +1819,9 @@ fun PartnerCourseDialog(partner: PartnerSchedule, c: Course, th: AppColors, onDi
 @Composable
 private fun ReviewEntryRow(c: Course, th: AppColors, onClick: () -> Unit) {
     var tally by remember(c.name, c.teacher) { mutableStateOf<ReviewApi.Tally?>(null) }
-    LaunchedEffect(c.name, c.teacher) {
+    // voteTick 变化时重新拉：在弹窗里投完票回来，入口行摘要要跟着更新
+    // （原来只依赖课名/老师，投票后 key 没变 → 不会刷新，摘要还停在"还没人投"）
+    LaunchedEffect(c.name, c.teacher, voteTick.intValue) {
         val r = withContext(Dispatchers.IO) { ReviewApi.tally(c.name, c.teacher) }
         if (r is ReviewApi.Result.Ok) tally = r.value
     }

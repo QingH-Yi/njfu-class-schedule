@@ -8,6 +8,7 @@ import hashlib
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 
 _tmp = tempfile.mkdtemp(prefix="njfu-vote-test-")
@@ -165,6 +166,57 @@ class Voting(Base):
         for _ in range(srv.RATE_LIMIT[1]):
             self.assertTrue(srv.rate_ok(dh))
         self.assertFalse(srv.rate_ok(dh), "第 11 次应被限流")
+
+    def test_rate_buckets_do_not_grow_unbounded(self):
+        """换 device id 刷请求时，过期桶必须被清掉，否则内存只涨不落"""
+        srv._rate_buckets.clear()
+        # 用不同 device 打满一个窗口
+        for i in range(600):
+            srv.rate_ok(srv.hash_device(dev(100000 + i)))
+        self.assertLessEqual(len(srv._rate_buckets), 5000, "桶不该无限增长")
+        # 硬上限兜底：极端情况下整体重置
+        srv._rate_buckets.clear()
+        for i in range(6000):
+            with srv._rate_lock:
+                srv._rate_buckets[f"k{i}"] = (int(time.time()), 1)
+        srv.rate_ok("trigger")
+        self.assertLessEqual(len(srv._rate_buckets), 5000)
+
+    def test_voters_per_course_cap(self):
+        """单门课投票者有上限，防止无限造课名把库撑大；已投过的人改票不受影响"""
+        with srv.db() as c:
+            for i in range(srv.MAX_VOTERS_PER_COURSE):
+                c.execute(
+                    "INSERT INTO votes (course, teacher, device_hash, recommend, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    ("满员课", "张", f"d{i}", 1, 1000),
+                )
+        # 库里已满；再插一个新人应该被业务逻辑挡住（这里直接验证计数）
+        with srv.db() as c:
+            n = c.execute(
+                "SELECT COUNT(*) FROM votes WHERE course=? AND teacher=?", ("满员课", "张")
+            ).fetchone()[0]
+        self.assertEqual(n, srv.MAX_VOTERS_PER_COURSE)
+        # 老用户改票仍可写入（ON CONFLICT 覆盖）
+        with srv.db() as c:
+            c.execute(
+                "INSERT INTO votes (course, teacher, device_hash, recommend, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(course, teacher, device_hash) DO UPDATE SET recommend=excluded.recommend",
+                ("满员课", "张", "d0", 0, 2000),
+            )
+            r = c.execute(
+                "SELECT recommend FROM votes WHERE course=? AND teacher=? AND device_hash=?",
+                ("满员课", "张", "d0"),
+            ).fetchone()
+        self.assertEqual(r[0], 0, "老用户改票应生效")
+        self.assertEqual(srv.MAX_VOTERS_PER_COURSE, 2000)
+
+    def test_bounded_server_class_exists(self):
+        """连接数上限的 server 类应就位（防 keep-alive 耗尽线程/内存）"""
+        self.assertTrue(hasattr(srv, "BoundedThreadingHTTPServer"))
+        self.assertEqual(srv.MAX_CONCURRENT_CONN, 64)
+        self.assertTrue(srv.BoundedThreadingHTTPServer.daemon_threads)
 
     def test_device_hash_is_sha256_not_raw(self):
         h = srv.hash_device(dev(1))

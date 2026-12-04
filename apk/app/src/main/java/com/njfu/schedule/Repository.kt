@@ -653,9 +653,9 @@ object Repository {
         coupleView = false
     }
 
-    // ---- 课程点评（唯一会上网的功能）----
-    /** 点评用的匿名设备标识（随机 UUID）。服务端只存它的哈希，不存学号。
-     *  清空 App 数据 = 换一个身份。 */
+    // ---- 课程投票（唯一会上网的功能）----
+    /** 投票用的匿名设备标识（随机 UUID）。服务端只存它的哈希，不存学号。
+     *  用它实现"每人每门课一票"。清空 App 数据 = 换一个身份。 */
     var reviewDeviceId: String
         get() = sp.getString("review_device_id", "") ?: ""
         set(v) { sp.edit().putString("review_device_id", v).apply() }

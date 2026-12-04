@@ -41,7 +41,7 @@ class MainScreenRobolectricTest {
         Repository.showTutorial = false  // 别弹教程盖住界面
         Repository.weekOverride = 7      // 固定"当前周"，行为可复现
         Repository.autoUpdate = false
-        ReviewApi.enabledOverride = false   // 详情页的点评入口别真连服务器
+        ReviewApi.enabledOverride = false   // 详情页的投票入口别真连服务器
         Repository.saveSchedule(
             Schedule(
                 term = "2026-2027-1",

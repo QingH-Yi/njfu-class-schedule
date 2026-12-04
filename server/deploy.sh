@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 部署点评服务到阿里云 ECS。在本机执行，不进服务器手敲。
+# 部署投票服务到阿里云 ECS。在本机执行，不进服务器手敲。
 #
 #   bash server/deploy.sh            # 首次部署 / 更新
 #

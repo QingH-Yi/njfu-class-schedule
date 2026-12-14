@@ -16,7 +16,7 @@ import org.junit.Test
 class ParserFieldAccuracyTest {
 
     private fun res(name: String): String =
-        javaClass.classLoader!!.getResourceAsStream(name)!!.readBytes().toString(Charsets.UTF_8)
+        javaClass.readPrivateFixture(name)
 
     /** 真值表：key=(day*100+sp) → (课名, 老师, 教室, 周次) */
     /** 真值表：(day, 课名) → (老师, 教室, 周次)，逐格转录自真实页面快照 */

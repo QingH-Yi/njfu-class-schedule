@@ -29,8 +29,7 @@ class CreditMatchTest {
 
     @Test
     fun liveLoadkbParsesAllCourseCredits() {
-        val html = javaClass.getResourceAsStream("/kb_loadkb_live.html")!!
-            .readBytes().toString(Charsets.UTF_8)
+        val html = javaClass.readPrivateFixture("kb_loadkb_live.html")
         val credits = JwxtParser.parseCredits(html)
         // 13 门有学分的课（含同一 item-box 里塞两门课的第二门：动物与人类）
         assertEquals(13, credits.size)

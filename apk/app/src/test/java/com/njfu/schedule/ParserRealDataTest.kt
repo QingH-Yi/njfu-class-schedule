@@ -11,12 +11,10 @@ import org.junit.Test
 class ParserRealDataTest {
 
     private fun html(): String =
-        javaClass.getResourceAsStream("/kb_list.html")!!
-            .readBytes().toString(Charsets.UTF_8)
+        javaClass.readPrivateFixture("kb_list.html")
 
     private fun loadKbHtml(): String =
-        javaClass.getResourceAsStream("/kb_loadkb.html")!!
-            .readBytes().toString(Charsets.UTF_8)
+        javaClass.readPrivateFixture("kb_loadkb.html")
 
     @Test
     fun parseCreditsFromPersonalCenterPage() {

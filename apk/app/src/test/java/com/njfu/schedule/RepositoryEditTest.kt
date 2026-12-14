@@ -127,4 +127,46 @@ class RepositoryEditTest {
         val after2 = Repository.loadSchedule().courses
         assertTrue("清空保存应清掉学分", after2.first { it.id == "c1" }.credit.isNullOrEmpty())
     }
+
+    @Test
+    fun singleWeekSyncOnlyChangesSelectedWeeksMetadata() {
+        val monday = Course("a", "高数", "张三", "A", 1, 1, 2, listOf(7, 8), note = "练习", credit = "3")
+        val friday = monday.copy(id = "b", day = 5, location = "B", note = "测验")
+        Repository.saveSchedule(Schedule(courses = listOf(monday, friday)))
+        Repository.editCourseSameName(
+            monday, "数学", "李四", "C", "4",
+            slots = listOf(Triple(1, 1, 2), Triple(5, 1, 2)),
+            weeks = listOf(8), onlyThisWeek = true, currentWeek = 8
+        )
+        val courses = Repository.loadSchedule().courses
+        val original = courses.filter { it.weeks == listOf(7) }
+        assertEquals(listOf("A", "B"), original.map { it.location })
+        assertTrue(original.all { it.name == "高数" && it.teacher == "张三" && it.credit == "3" && it.edited })
+        val edited = courses.filter { it.weeks == listOf(8) }
+        assertEquals(listOf("练习", "测验"), edited.map { it.note })
+        assertTrue(edited.all { it.name == "数学" && it.teacher == "李四" && it.credit == "4" })
+    }
+
+    @Test
+    fun outsideWeekCourseDoesNotTargetNamesakes() {
+        val other = internCourse().copy(weeks = listOf(9))
+        val active = listOf(other.copy(id = "a", weeks = listOf(7)), other.copy(id = "b", weeks = listOf(7)))
+        assertTrue(sameNameCoursesThisWeek(Schedule(courses = active + other), other, 7).isEmpty())
+    }
+
+    @Test
+    fun overlappingDuplicatesKeepNoteAndAllTermCoverage() {
+        val original = internCourse().copy(weeks = emptyList())
+        val duplicate = original.copy(id = "copy", weeks = listOf(8), note = "带工具")
+        val merged = unionSameSlotCourses(listOf(original, duplicate)).single()
+        assertTrue(merged.weeks.isEmpty())
+        assertEquals("带工具", merged.note)
+    }
+
+    @Test
+    fun automaticWeekStaysInsidePager() {
+        Repository.weekOverride = 0
+        assertEquals(53, resolveCurrentWeek("2026-08-31", java.time.LocalDate.of(2028, 1, 1)))
+        assertEquals(1, resolveCurrentWeek("2026-08-31", java.time.LocalDate.of(2026, 8, 16)))
+    }
 }

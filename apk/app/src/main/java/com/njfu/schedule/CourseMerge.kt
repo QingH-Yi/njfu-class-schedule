@@ -38,7 +38,8 @@ fun mergeSameNameVertical(dayCourses: List<Course>): List<Course> {
  */
 fun sameNameCoursesThisWeek(schedule: Schedule, target: Course, week: Int): List<Course> {
     val key = target.name.trim()
-    if (key.isEmpty()) return emptyList()
+    // 非所选周的课仍可打开详情，但不能联动修改这一周的其他同名课。
+    if (key.isEmpty() || (target.weeks.isNotEmpty() && week !in target.weeks)) return emptyList()
     return schedule.courses.filter {
         it.name.trim() == key && (it.weeks.isEmpty() || week in it.weeks)
     }
@@ -97,24 +98,33 @@ fun mergeCreditRounds(rounds: List<Map<String, String>>): Map<String, String> {
  * 背景："仅本周"编辑/删除会在同位置拆出多条不同周次的课；旧版本 bug 或异常数据也可能产生
  * 重复条目。重复条目在课表网格里只会显示一条（另一条被重叠裁剪悄悄吞掉），看起来就是
  * "课程有时有、有时没有"。入库/加载时并成一条，显示层就稳定了。
- * 老师或教室不同的不算重复（可能真是两门并排课），不动。
+ * 分周编辑产生的学分、备忘录差异也要保留，避免重新加载时被覆盖。
  */
 fun unionSameSlotCourses(courses: List<Course>): List<Course> {
     if (courses.size < 2) return courses
     val out = ArrayList<Course>(courses.size)
-    val index = HashMap<String, Int>()
+    val index = HashMap<String, MutableList<Int>>()
     for (c in courses) {
-        val key = "${c.name.trim()}|${c.day}|${c.startPeriod}|${c.endPeriod}|" +
+        val slot = "${c.name.trim()}|${c.day}|${c.startPeriod}|${c.endPeriod}|" +
                 "${c.teacher.trim()}|${c.location.trim()}|${c.kind}"
-        val at = index[key]
+        val candidates = index.getOrPut(slot) { mutableListOf() }
+        val at = candidates.firstOrNull { i ->
+            val old = out[i]
+            // 同一节课的历史重复记录可能只有一条带备注。只有周次分开时才保留各自的不同信息。
+            (old.credit.orEmpty() == c.credit.orEmpty() && old.note.orEmpty() == c.note.orEmpty()) ||
+                old.weeks.isEmpty() || c.weeks.isEmpty() || old.weeks.any { it in c.weeks }
+        }
         if (at == null) {
-            index[key] = out.size
+            candidates.add(out.size)
             out.add(c)
         } else {
             val prev = out[at]
             out[at] = prev.copy(
-                weeks = if (prev.weeks == c.weeks) prev.weeks
-                else (prev.weeks + c.weeks).distinct().sorted(),
+                weeks = when {
+                    prev.weeks.isEmpty() || c.weeks.isEmpty() -> emptyList()
+                    prev.weeks == c.weeks -> prev.weeks
+                    else -> (prev.weeks + c.weeks).distinct().sorted()
+                },
                 edited = prev.edited || c.edited,
                 note = prev.note?.takeIf { it.isNotEmpty() } ?: c.note,
                 credit = prev.credit?.takeIf { it.isNotEmpty() } ?: c.credit

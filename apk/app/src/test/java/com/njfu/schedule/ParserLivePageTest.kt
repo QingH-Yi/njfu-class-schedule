@@ -13,7 +13,7 @@ import org.junit.Test
 class ParserLivePageTest {
 
     private fun html(): String =
-        javaClass.getResourceAsStream("/kb_list_live.html")!!.readBytes().toString(Charsets.UTF_8)
+        javaClass.readPrivateFixture("kb_list_live.html")
 
     @Test
     fun livePageParsesAllCoursesWithTeachers() {

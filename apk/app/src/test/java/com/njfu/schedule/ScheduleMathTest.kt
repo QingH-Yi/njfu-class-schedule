@@ -10,12 +10,12 @@ import org.junit.Test
 class ScheduleMathTest {
 
     @Test
-    fun headerIndexForWeekStaysInBounds() {
-        // 第 53 周的起始下标其实是 371，超出日期条范围(0..370)，必须被夹住
-        val maxHeaderIndex = 53 * 7 - 1
-        val w53 = (7 + (53 - 1) * 7)
-        assertEquals(371, w53)
-        assertEquals(maxHeaderIndex, w53.coerceIn(0, maxHeaderIndex))
+    fun lastWeekHasSevenDatesForBothWeekStarts() {
+        for (sunday in listOf(false, true)) {
+            val dates = weekDates("2026-08-31", 53, startSunday = sunday)
+            val first = java.time.LocalDate.of(2027, 8, if (sunday) 29 else 30)
+            assertEquals((0L..6L).map { first.plusDays(it) }, dates)
+        }
     }
 
     // ---------- 一周起点（周一 / 周日）的日期排列 ----------

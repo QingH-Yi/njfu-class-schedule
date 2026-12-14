@@ -553,4 +553,103 @@ class MainScreenRobolectricTest {
         )
         assertFalse(Repository.loadSchedule().courses.any { it.id == "c9" })
     }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h1600dp-mdpi")
+    fun doubleTapInLongBlankUsesTappedPeriod() {
+        seed()
+        rule.setContent { ScheduleApp(mutableStateOf(0)) }
+        val blanks = rule.onAllNodesWithTag("b:6:1")
+        val index = blanks.fetchSemanticsNodes().indexOfFirst { it.boundsInRoot.width > 0f }
+        blanks[index].performTouchInput { doubleClick(Offset(center.x, 58.dp.toPx() * 8.5f)) }
+        rule.onAllNodes(hasSetTextAction())[0].performTextInput("游泳")
+        rule.onNodeWithText("保存").performClick()
+        rule.waitForIdle()
+        val added = Repository.loadSchedule().courses.single { it.name == "游泳" }
+        assertEquals(6, added.day)
+        assertEquals(9, added.startPeriod)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h1600dp-mdpi")
+    fun swipeThenDeleteUsesViewedWeek() {
+        seed()
+        rule.setContent { ScheduleApp(mutableStateOf(0)) }
+        rule.onNodeWithTag("weekPager").performTouchInput { swipeLeft() }
+        rule.waitForIdle()
+        openDetail("信号与系统分析")
+        rule.onNodeWithTag("detailDeleteButton").performClick()
+        rule.onNodeWithText("仅第 8 周").performClick()
+        rule.onNodeWithTag("confirmDeleteButton").performClick()
+        rule.waitForIdle()
+        val remaining = Repository.loadSchedule().courses.single { it.id == "c2" }
+        assertEquals("1-7,9-16", formatWeeks(remaining.weeks))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h1600dp-mdpi")
+    fun swipeThenEditArrangementKeepsOtherWeeks() {
+        seed()
+        rule.setContent { ScheduleApp(mutableStateOf(0)) }
+        rule.onNodeWithTag("weekPager").performTouchInput { swipeLeft() }
+        rule.waitForIdle()
+        openDetail("专业实习")
+        rule.onNodeWithText("编辑").performClick()
+        rule.onNodeWithText("仅第 8 周").performClick()
+        rule.onNodeWithTag("editCreditField").performTextInput("2")
+        rule.onNodeWithTag("editSaveButton").performClick()
+        rule.waitForIdle()
+        val courses = Repository.loadSchedule().courses.filter { it.day == 0 }
+        assertEquals("2", courses.single { it.weeks == listOf(8) }.credit)
+        assertTrue(courses.single { it.weeks == listOf(7, 9) }.credit.isNullOrEmpty())
+    }
+
+    @Test
+    fun finalPageShowsAllSevenDatesAfterSwipe() {
+        seed()
+        Repository.weekOverride = 52
+        Repository.weekStartSunday = false
+        val refresh = mutableStateOf(0)
+        rule.setContent { ScheduleApp(refresh) }
+        rule.onNodeWithTag("weekPager").performTouchInput { swipeLeft() }
+        rule.waitForIdle()
+        for (date in listOf("8/30", "8/31", "9/1", "9/2", "9/3", "9/4", "9/5")) {
+            rule.onNodeWithText(date).assertIsDisplayed()
+        }
+        Repository.weekStartSunday = true
+        refresh.value++
+        rule.waitForIdle()
+        rule.onNodeWithText("8/29").assertIsDisplayed()
+        rule.onNodeWithText("9/4").assertIsDisplayed()
+        assertEquals(0, visibleTextCount("9/5"))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h1600dp-mdpi")
+    fun emptyScheduleCanSaveFirstCourseWithoutImport() {
+        seed()
+        Repository.saveSchedule(Schedule())
+        rule.setContent { ScheduleApp(mutableStateOf(0)) }
+        rule.onNodeWithText("手动添加课程").performClick()
+        rule.onAllNodes(hasSetTextAction())[0].performTextInput("大学英语")
+        rule.onNodeWithText("仅第 7 周").performClick()
+        rule.onNodeWithText("保存").performClick()
+        rule.waitForIdle()
+        val added = Repository.loadSchedule().courses.single()
+        assertEquals("大学英语", added.name)
+        assertEquals(listOf(7), added.weeks)
+        assertEquals(1, visibleTextCount("大学英语"))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h1600dp-mdpi")
+    fun listOffersDetailsForWholeWeekArrangements() {
+        seed()
+        rule.setContent { ScheduleApp(mutableStateOf(0)) }
+        rule.onNodeWithContentDescription("切换课表/列表视图").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("整周安排").assertIsDisplayed()
+        rule.onNodeWithText("专业实习").performClick()
+        rule.onNodeWithTag("detailDeleteButton").assertExists()
+    }
 }

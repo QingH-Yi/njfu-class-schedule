@@ -209,6 +209,12 @@ object Repository {
             Triple(it.first.coerceIn(1, 7), minOf(it.second, it.third).coerceIn(1, 11), maxOf(it.second, it.third).coerceIn(1, 11))
         }.distinct()
 
+    // 空周次表示全学期。拆出单周后保留原字段，并标记为手动修改以防重抓覆盖。
+    private fun Course.withoutWeek(week: Int): Course? {
+        val remaining = weeks.ifEmpty { (1..53).toList() }.filterNot { it == week }
+        return if (remaining.isEmpty()) null else copy(weeks = remaining, edited = true)
+    }
+
     fun editCourse(
         course: Course, name: String, teacher: String, location: String, credit: String? = null,
         slots: List<Triple<Int, Int, Int>>, weeks: List<Int>, onlyThisWeek: Boolean, currentWeek: Int
@@ -230,28 +236,25 @@ object Repository {
             val tc2 = tc.ifEmpty { c.teacher }
             val lo2 = lo.ifEmpty { c.location }
             val cr2 = if (cr0 == null) c.credit else cr0.ifEmpty { null }
-            val isWholeWeek = c.day == 0 && norm.isEmpty()   // 整周课且没选时间 → 保持整周
-            when {
-                isWholeWeek -> out.add(c.copy(name = nm2, teacher = tc2, location = lo2, credit = cr2, weeks = ws, edited = true))
-                norm.isEmpty() -> out.add(c)
-                !onlyThisWeek -> {
-                    val f = norm.first()
-                    out.add(c.copy(name = nm2, teacher = tc2, location = lo2, credit = cr2, day = f.first,
-                        startPeriod = f.second, endPeriod = f.third, weeks = ws, edited = true))
-                    for (sl in norm.drop(1)) out.add(c.copy(id = UUID.randomUUID().toString().take(8),
-                        name = nm2, teacher = tc2, location = lo2, credit = cr2, day = sl.first,
-                        startPeriod = sl.second, endPeriod = sl.third, weeks = ws, edited = true))
-                }
-                else -> {
-                    val origWeeks = if (c.weeks.isEmpty()) (1..53).toList() else c.weeks
-                    val remain = origWeeks.filter { it != currentWeek }
-                    // 其余周次保留的那条也要标 edited：不标的话重抓/自动更新会把完整周次覆盖回来，
-                    // 本周"拆出去"的课和它重叠 → 课程显示时有时无（用户报的显示混乱根因之一）
-                    if (remain.isNotEmpty()) out.add(c.copy(weeks = remain.sorted(), edited = true))
-                    for (sl in norm) out.add(c.copy(id = UUID.randomUUID().toString().take(8),
-                        name = nm2, teacher = tc2, location = lo2, credit = cr2, day = sl.first,
-                        startPeriod = sl.second, endPeriod = sl.third, weeks = listOf(currentWeek), edited = true))
-                }
+            if (norm.isEmpty() && c.day != 0) {
+                out.add(c)
+                return@forEachIndexed
+            }
+            if (onlyThisWeek) {
+                if (c.weeks.isNotEmpty() && currentWeek !in c.weeks) return
+                c.withoutWeek(currentWeek)?.let(out::add)
+            }
+            val updated = c.copy(
+                name = nm2, teacher = tc2, location = lo2, credit = cr2,
+                weeks = if (onlyThisWeek) listOf(currentWeek) else ws, edited = true
+            )
+            // 整周安排不选时段时仍为 day=0，也必须按所选范围拆分。
+            val runs = norm.ifEmpty { listOf(Triple(c.day, c.startPeriod, c.endPeriod)) }
+            runs.forEachIndexed { index, (day, start, end) ->
+                out.add(updated.copy(
+                    id = if (!onlyThisWeek && index == 0) c.id else UUID.randomUUID().toString().take(8),
+                    day = day, startPeriod = start, endPeriod = end
+                ))
             }
         }
         saveSchedule(cur.copy(courses = out))
@@ -263,7 +266,7 @@ object Repository {
      *
      * - 名称/老师/教室：组内所有课一起改。
      * - 时段（slots）：作为整门课的新时段，套用到组内所有课（多节 → 生成多条，day/节次来自 slots）。
-     * - onlyThisWeek=true：其它周次保留（同步改名/师/室），只把本周换成新时段。
+     * - onlyThisWeek=true：其它周次保留原信息，只改所选周。
      * - slots 为空（仅整周安排会这样）：只改名称/老师/教室，不动时段。
      *
      * 组内课程 id 会被替换（anchor 复用原 id，其余新建），全部标 edited=true。
@@ -290,6 +293,7 @@ object Repository {
         val norm = normSlots(slots)
 
         val replacements = ArrayList<Course>()
+        if (onlyThisWeek) group.mapNotNullTo(replacements) { it.withoutWeek(currentWeek) }
         when {
             norm.isEmpty() -> {
                 // 只改名称/老师/教室/学分，不动时段
@@ -298,47 +302,28 @@ object Repository {
                         it.copy(
                             name = nm, teacher = tc, location = lo,
                             credit = if (cr0 == null) it.credit else cr0.ifEmpty { null },
-                            weeks = if (it.day == 0) ws else it.weeks, edited = true
-                        )
-                    )
-                }
-            }
-            !onlyThisWeek -> {
-                norm.forEachIndexed { i, sl ->
-                    replacements.add(
-                        Course(
-                            id = if (i == 0) anchor.id else UUID.randomUUID().toString().take(8),
-                            name = nm, teacher = tc, location = lo,
-                            credit = if (cr0 == null) anchor.credit else cr0.ifEmpty { null },
-                            day = sl.first, startPeriod = sl.second, endPeriod = sl.third,
-                            weeks = ws, edited = true
+                            id = if (onlyThisWeek) UUID.randomUUID().toString().take(8) else it.id,
+                            weeks = when {
+                                onlyThisWeek -> listOf(currentWeek)
+                                it.day == 0 -> ws
+                                else -> it.weeks
+                            }, edited = true
                         )
                     )
                 }
             }
             else -> {
-                // 仅本周：其它周次保留（同步改名/师/室），本周换成新时段
-                group.forEach { g ->
-                    val origWeeks = if (g.weeks.isEmpty()) (1..53).toList() else g.weeks
-                    val remain = origWeeks.filter { it != currentWeek }
-                    if (remain.isNotEmpty()) {
-                        replacements.add(
-                            g.copy(
-                                name = nm, teacher = tc, location = lo,
-                                credit = if (cr0 == null) g.credit else cr0.ifEmpty { null },
-                                weeks = remain.sorted(), edited = true
-                            )
-                        )
-                    }
-                }
-                norm.forEach { sl ->
+                norm.forEachIndexed { i, sl ->
+                    val original = group.firstOrNull {
+                        it.day == sl.first && it.startPeriod == sl.second
+                    } ?: anchor
                     replacements.add(
                         Course(
-                            id = UUID.randomUUID().toString().take(8),
-                            name = nm, teacher = tc, location = lo,
-                            credit = if (cr0 == null) anchor.credit else cr0.ifEmpty { null },
+                            id = if (!onlyThisWeek && i == 0) anchor.id else UUID.randomUUID().toString().take(8),
+                            name = nm, teacher = tc, location = lo, note = original.note,
+                            credit = if (cr0 == null) original.credit else cr0.ifEmpty { null },
                             day = sl.first, startPeriod = sl.second, endPeriod = sl.third,
-                            weeks = listOf(currentWeek), edited = true
+                            weeks = if (onlyThisWeek) listOf(currentWeek) else ws, edited = true
                         )
                     )
                 }
@@ -377,10 +362,7 @@ object Repository {
         } else {
             for (c in cur.courses) {
                 if (c.id !in ids) { out.add(c); continue }
-                val origWeeks = if (c.weeks.isEmpty()) (1..53).toList() else c.weeks
-                val remain = origWeeks.filter { it != currentWeek }
-                if (remain.isNotEmpty()) out.add(c.copy(weeks = remain.sorted(), edited = true))
-                // 周次删空 = 这门课只有这一周 → 整门移除
+                c.withoutWeek(currentWeek)?.let(out::add)
             }
         }
         saveSchedule(cur.copy(courses = out))

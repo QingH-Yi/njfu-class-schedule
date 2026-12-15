@@ -305,20 +305,31 @@ class MainScreenRobolectricTest {
     @Test
     @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
     fun narrowScreenCanPreviewCancelAndSaveStarryTheme() {
+        checkThemeSelection("星空")
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
+    fun narrowScreenCanPreviewCancelAndSaveDeerTheme() {
+        checkThemeSelection("鹿鸣")
+    }
+
+    private fun checkThemeSelection(name: String) {
         seed()
         Repository.paletteId = 0
         Repository.customHue = 175
         Repository.themeMode = "light"
         val refresh = mutableStateOf(0)
         rule.setContent { ScheduleApp(refresh) }
-        fun chooseStarry() {
+        fun previewTheme() {
             rule.onNodeWithTag("settingsButton").performClick()
-            rule.onNodeWithText("星空").performScrollTo().assertIsDisplayed().performClick()
-            rule.onNodeWithText("星空").assertIsSelected()
+            rule.onNodeWithText("色系").assertIsDisplayed()
+            rule.onNodeWithText(name).performScrollTo().assertIsDisplayed().performClick()
+            rule.onNodeWithText(name).assertIsSelected()
             rule.onNodeWithText("深色").performScrollTo().assertIsDisplayed().performClick()
             rule.onNodeWithText("深色").assertIsSelected()
         }
-        chooseStarry()
+        previewTheme()
         rule.onNodeWithText("取消").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("色系").assertDoesNotExist()
@@ -326,19 +337,23 @@ class MainScreenRobolectricTest {
         assertEquals(175, Repository.customHue)
         assertEquals("light", Repository.themeMode)
 
-        chooseStarry()
+        previewTheme()
         rule.onNodeWithText("保存").performClick()
         rule.waitForIdle()
-        assertEquals(PALETTE_NAMES.indexOf("星空"), Repository.paletteId)
+        assertEquals(PALETTE_NAMES.indexOf(name), Repository.paletteId)
         assertEquals(-1, Repository.customHue)
         val colors = currentAppColors(ApplicationProvider.getApplicationContext())
-        assertTrue(colors.starry && colors.dark)
+        assertTrue(colors.dark)
+        assertEquals(name == "星空", colors.starry)
+        assertEquals(name == "鹿鸣", colors.deer)
         rule.onNodeWithTag("settingsButton").performClick()
-        rule.onNodeWithText("星空").assertIsSelected()
+        rule.onNodeWithText(name).assertIsSelected()
         rule.onNodeWithText("自定义").performScrollTo().assertIsDisplayed().performClick()
         rule.onNodeWithText("保存").performClick()
         rule.waitForIdle()
-        assertFalse(currentAppColors(ApplicationProvider.getApplicationContext()).starry)
+        assertTrue(Repository.customHue in 0..359)
+        val custom = currentAppColors(ApplicationProvider.getApplicationContext())
+        assertFalse(custom.starry || custom.deer)
     }
 
     @Test

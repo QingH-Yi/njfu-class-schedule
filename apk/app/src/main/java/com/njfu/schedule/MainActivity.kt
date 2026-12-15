@@ -34,6 +34,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.scrollable
@@ -71,6 +72,7 @@ import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -504,16 +506,11 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
     // 用户图片优先。图片失效时仍能看到所选主题的背景。
     val bgUri = remember(refreshState.value) { Repository.backgroundImageUri }
     val bgDim = remember(refreshState.value) { Repository.backgroundDim }
-    Box(Modifier.fillMaxSize().background(th.bg)) {
-        if (th.starry) StarrySky(th.dark, Modifier.fillMaxSize())
-        if (bgUri.isNotEmpty()) {
-            AppBackgroundImage(uri = bgUri, dim = bgDim, tint = th.bg)
-        }
     // 注意：这里【不能】用 key(refreshState.value) 把整棵树重建——那会重置课表翻周位置、
     // 纵向滚动、正在输入的弹窗，表现为"滑到某周后（后台刷新一来）内容突然变了/实习消失"。
     // 改为就地更新 schedule（下方各 remember 都以 refreshState 为 key 重新读取设置）。
     Scaffold(
-        containerColor = Color.Transparent,
+        containerColor = th.bg,
         topBar = {
             TopAppBar(
                 title = {
@@ -525,12 +522,14 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                                 .semantics { contentDescription = "切换校区" },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (th.starry && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 360) {
-                                MoonMark(th, Modifier.size(32.dp))
+                            if (th.scene != ThemeScene.Plain &&
+                                androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 360) {
+                                ThemeMark(th, Modifier.size(if (th.deer) 36.dp else 32.dp))
                                 Spacer(Modifier.width(8.dp))
                             }
                             Column {
                                 Text("南林课程表", fontSize = 18.sp, lineHeight = 23.sp,
+                                    letterSpacing = if (th.deer) 0.6.sp else LocalTextStyle.current.letterSpacing,
                                     fontWeight = FontWeight.Bold, maxLines = 1)
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     val campus = CampusTimes.labels[schedule.campus]?.substringBefore('(') ?: "新庄"
@@ -600,6 +599,14 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
             )
         }
     ) { pad ->
+        when (th.scene) {
+            ThemeScene.Starry -> StarrySky(th.dark, Modifier.fillMaxSize())
+            ThemeScene.Deer -> DeerLake(th, Modifier.padding(top = pad.calculateTopPadding()))
+            ThemeScene.Plain -> Unit
+        }
+        if (bgUri.isNotEmpty()) {
+            AppBackgroundImage(uri = bgUri, dim = bgDim, tint = th.bg)
+        }
         Column(Modifier.padding(pad).fillMaxSize()) {
             updateInfo?.let { (v, url, _) ->
                 Text(
@@ -638,9 +645,10 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                 val hasAnyCourses = schedule.courses.isNotEmpty() ||
                     (coupleActive && couplePartner?.courses?.isNotEmpty() == true)
                 if (!hasAnyCourses) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    // 鹿鸣的湖景在底部，空课表操作放在上方的留白区。
+                    Box(Modifier.fillMaxSize(), contentAlignment = if (th.deer) BiasAlignment(0f, -0.34f) else Alignment.Center) {
                         Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (th.starry) MoonMark(th, Modifier.size(66.dp))
+                            if (th.scene != ThemeScene.Plain) ThemeMark(th, Modifier.size(if (th.deer) 80.dp else 66.dp))
                             else Text("📅", fontSize = 46.sp)
                             Spacer(Modifier.height(14.dp))
                             Text("还没有课表", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = th.textPrimary)
@@ -716,7 +724,7 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                                             if (day == 0) "整周安排" else dayName(day),
                                             fontWeight = FontWeight.Bold, fontSize = 16.sp,
                                             color = th.accent,
-                                            modifier = Modifier.padding(vertical = 6.dp)
+                                            modifier = Modifier.padding(vertical = 6.dp).deerLabel(th)
                                         )
                                     }
                                     items(list, key = { it.id }) { c ->
@@ -1026,7 +1034,6 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
             )
         }
     }
-    }   // Box（背景图层）
     }   // MaterialTheme
 }
 
@@ -1350,7 +1357,7 @@ fun TimetableView(
                 for (p in 1..11) {
                     val isNow = p == nowP
                     Box(Modifier.height(slotH).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(Modifier.deerLabel(th), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
                                 "$p", fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold,
                                 color = if (isNow) th.accent else th.textPrimary
@@ -1373,7 +1380,8 @@ fun TimetableView(
                         repeat(bottomRows) { r ->
                             Box(Modifier.height(slotH * 0.78f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                                 if (r == 0) {
-                                    Text("安排", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = th.textSecondary)
+                                    Text("安排", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = th.textSecondary,
+                                        modifier = Modifier.deerLabel(th))
                                 }
                             }
                         }
@@ -1427,7 +1435,7 @@ fun TimetableView(
                                     Modifier
                                         .weight(1f)
                                         .height(slotH * 11)
-                                        .background(if (dates.getOrNull(i) == today) th.todayTint else Color.Transparent)
+                                        .then(if (dates.getOrNull(i) == today) th.todayColumn() else Modifier)
                                         .drawBehind {
                                             // 横线标出每一节的边界，长空档也能准确找到要补的课。
                                             for (p in 1..10) {
@@ -1472,6 +1480,7 @@ fun TimetableView(
                                                         if (dimmed) color.first.copy(alpha = 0.30f)
                                                         else color.first
                                                     )
+                                                    .then(if (th.deer && !dimmed) Modifier.deerGlaze(color.second, th.dark) else Modifier)
                                                     .border(2.dp, borderColor, RoundedCornerShape(10.dp))
                                                     .semantics {
                                                         onClick("打开课程详情") { onCourseClick(c, week); true }
@@ -3049,7 +3058,9 @@ fun SettingsDialog(
                     .verticalScroll(rememberScrollState())
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("设置", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = th.textPrimary)
+                    // 让弹窗的初始焦点停在顶部，避免自动滚到第一个输入框而跳过色系。
+                    Text("设置", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = th.textPrimary,
+                        modifier = Modifier.focusable())
                     Spacer(Modifier.weight(1f))
                     Text(
                         "v${MainActivity.currentVersionName(context)}",
@@ -3166,7 +3177,8 @@ fun SettingsDialog(
                 SettingsCard(th) {
                     SettingsRow(
                         th, "🖼️", SETTING_TINTS[5], "自定义背景",
-                        subtitle = if (th.starry && bgUri.isNotEmpty()) "清除图片后可看到星空背景" else "选择本机图片作为课表背景"
+                        subtitle = if (th.scene != ThemeScene.Plain && bgUri.isNotEmpty())
+                            "清除图片后可看到${PALETTE_NAMES[paletteId]}背景" else "选择本机图片作为课表背景"
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             OutlinedButton(
@@ -3497,7 +3509,7 @@ fun TutorialDialog(th: AppColors, onDone: () -> Unit) {
                     "↔️ 左右滑动" to "翻周时日期条同步移动。编辑或删除时，可选择只改正在查看的那一周。",
                     "🔝 顶栏按钮" to "点左上角切换校区。右侧依次为课表或列表、更新课表、情侣课表和设置。",
                     "💞 情侣课表" to "点顶栏爱心：把自己的课表变成「情侣码」发给 TA，再导入 TA 的情侣码，两张课表就叠在一起。粉色卡片是 TA 的课（点开只读，不会误改）；与自己的课同时段时上下显示。再点一下爱心可随时收起。",
-                    "🎨 设置" to "在「色系」中预览星空等 ${PALETTE_NAMES.size} 套主题或自定义色相。可切换深浅色、设置一周起点和学期第一周日期。",
+                    "🎨 设置" to "在「色系」中预览鹿鸣、星空等 ${PALETTE_NAMES.size} 套主题或自定义色相。可切换深浅色、设置一周起点和学期第一周日期。",
                     "🔄 自动更新" to "在设置里保存账号密码后，打开 App 会自动同步教务最新课表；同步失败不影响已保存的课表。自动更新会保留手动添加、修改和删除的课程记录。",
                     "⬇️ 检查更新" to "打开 App 时后台访问 GitHub 检查新版本（设置里可关闭，也可随时手动检查），发现新版点顶部横条或设置里的下载入口即可。"
                 ).forEachIndexed { i, (title, desc) ->

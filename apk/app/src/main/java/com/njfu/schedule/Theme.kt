@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -46,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -55,6 +58,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+
+enum class ThemeScene { Plain, Starry, Deer }
 
 /**
  * 应用配色：奶油底 + 马卡龙系卡片，支持深色/反色/多色系/自定义色相。
@@ -70,8 +75,11 @@ data class AppColors(
     val accent: Color,      // 强调色（胶囊/滑块/高亮）
     val todayTint: Color,   // 今天那一列的底色
     val cardColors: List<Pair<Color, Color>>, // 课程卡片 (底色, 文字)
-    val starry: Boolean = false
+    val scene: ThemeScene = ThemeScene.Plain
 ) {
+    val starry get() = scene == ThemeScene.Starry
+    val deer get() = scene == ThemeScene.Deer
+
     // 系统按钮和自绘选中态共用前景色，浅色强调色上不能固定用白字。
     val onAccent = if (contrastRatio(accent, Color.White) >= MIN_CARD_CONTRAST) Color.White else Color.Black
 
@@ -83,14 +91,16 @@ data class AppColors(
 }
 
 // 内置、全局自定义和单门课自定义使用同一条对比度规则。
-private fun cardPair(h: Float, sat: Float, light: Float, textSat: Float, textLight: Float): Pair<Color, Color> {
+private fun cardPair(
+    h: Float, sat: Float, light: Float, textSat: Float, textLight: Float, textHue: Float = h
+): Pair<Color, Color> {
     val bg = Color.hsl(h, sat, light)
     val step = if (light < textLight) 0.01f else -0.01f
     var l = textLight
-    while (l in 0.01f..0.99f && contrastRatio(bg, Color.hsl(h, textSat, l)) < MIN_CARD_CONTRAST) {
+    while (l in 0.01f..0.99f && contrastRatio(bg, Color.hsl(textHue, textSat, l)) < MIN_CARD_CONTRAST) {
         l = (l + step).coerceIn(0f, 1f)
     }
-    return bg to Color.hsl(h, textSat, l)
+    return bg to Color.hsl(textHue, textSat, l)
 }
 
 private fun makeHslPalette(
@@ -130,7 +140,8 @@ private data class ThemeDef(
     val surface: Color,
     val textPrimary: Color,
     val textSecondary: Color,
-    val divider: Color
+    val divider: Color,
+    val scene: ThemeScene = ThemeScene.Plain
 )
 
 private val MACARON = ThemeDef(
@@ -215,11 +226,23 @@ private val STARRY = ThemeDef(
            228f, 178f, 301f, 47f, 251f, 210f, 339f, 192f, 273f, 152f),
     0.68f, 0.88f, 0.25f, Color(0xFF4156AD),
     bg = Color(0xFFEDF3FF), surface = Color(0xFFF8FAFF),
-    textPrimary = Color(0xFF1B2952), textSecondary = Color(0xFF475C86), divider = Color(0xFFCDD9F2)
+    textPrimary = Color(0xFF1B2952), textSecondary = Color(0xFF475C86), divider = Color(0xFFCDD9F2),
+    scene = ThemeScene.Starry
+)
+
+// 鹿鸣：从水杉、湖水、野花和鹿毛取色，避开情侣课表的玫瑰粉。
+private val DEER = ThemeDef(
+    "鹿鸣",
+    listOf(172f, 43f, 204f, 94f, 249f, 158f, 27f, 185f,
+           216f, 77f, 151f, 38f, 194f, 23f, 48f, 266f),
+    0.60f, 0.843f, 0.235f, Color(0xFF126856),
+    bg = Color(0xFFECF7EF), surface = Color(0xFFF7FCF6),
+    textPrimary = Color(0xFF163D36), textSecondary = Color(0xFF42655B), divider = Color(0xFFC6DED3),
+    scene = ThemeScene.Deer
 )
 
 // 序号持久化在设置里，新主题只追加。
-private val THEME_DEFS = listOf(MACARON, SEA, SAKURA, MATCHA, LAVENDER, CORAL, MIST, CREAM, MINT, DUSK, STARRY)
+private val THEME_DEFS = listOf(MACARON, SEA, SAKURA, MATCHA, LAVENDER, CORAL, MIST, CREAM, MINT, DUSK, STARRY, DEER)
 
 val PALETTE_NAMES = THEME_DEFS.map { it.name }
 
@@ -276,11 +299,30 @@ fun appColors(dark: Boolean, paletteId: Int, customHue: Int): AppColors {
     val useCustom = customHue in 0..359
     val idx = paletteId.coerceIn(0, THEME_DEFS.lastIndex)
     val def = THEME_DEFS[idx]
-    val starry = !useCustom && def === STARRY
-    if (starry && dark) {
+    val scene = if (useCustom) ThemeScene.Plain else def.scene
+    if (scene == ThemeScene.Deer && dark) {
+        val jade = Color(0xFF8DE4C5)
+        return AppColors(
+            dark = true, scene = scene,
+            bg = Color(0xFF092533), surface = Color(0xFF10323E),
+            textPrimary = Color(0xFFEBFBF3), textSecondary = Color(0xFFA5CCC9),
+            divider = Color(0xFF29505B), accent = jade,
+            todayTint = jade.copy(alpha = 0.09f),
+            cardColors = def.hues.map { hue ->
+                // 夜间将暖黄底偏向琥珀，黄绿底偏向松绿，文字保留原本的花叶色。
+                val base = when {
+                    hue < 60f -> hue - 15f
+                    hue < 120f -> hue + 43f
+                    else -> hue
+                }
+                cardPair(base, 0.48f, 0.235f, 0.88f, 0.87f, textHue = hue)
+            }
+        )
+    }
+    if (scene == ThemeScene.Starry && dark) {
         val moonlight = Color(0xFFA7DBFF)
         return AppColors(
-            dark = true, starry = true,
+            dark = true, scene = scene,
             bg = Color(0xFF0B1330), surface = Color(0xFF172344),
             textPrimary = Color(0xFFEEF4FF), textSecondary = Color(0xFFB7C8EC),
             divider = Color(0xFF30436C), accent = moonlight,
@@ -317,7 +359,7 @@ fun appColors(dark: Boolean, paletteId: Int, customHue: Int): AppColors {
         // 自定义色相独立于上次选择的主题，避免切走星空后仍残留蓝色底。
         val base = if (useCustom) MACARON else def
         AppColors(
-            dark = false, starry = starry,
+            dark = false, scene = scene,
             bg = base.bg, surface = base.surface,
             textPrimary = base.textPrimary, textSecondary = base.textSecondary,
             divider = base.divider, accent = accent,
@@ -650,6 +692,23 @@ fun SegmentedControl(
     }
 }
 
+/** 顶栏、空课表和色系设置共用同一枚图标。 */
+@Composable
+internal fun ThemeMark(th: AppColors, modifier: Modifier) {
+    when (th.scene) {
+        ThemeScene.Deer -> Image(painterResource(R.drawable.deer_mark), contentDescription = null, modifier = modifier)
+        ThemeScene.Starry -> MoonMark(th, modifier)
+        ThemeScene.Plain -> Unit
+    }
+}
+
+/** 今日高亮在湖面前渐隐。 */
+internal fun AppColors.todayColumn(): Modifier = if (deer) {
+    Modifier.background(Brush.verticalGradient(
+        0f to todayTint, 0.55f to todayTint.copy(alpha = 0.08f), 0.88f to todayTint.copy(alpha = 0f)
+    ))
+} else Modifier.background(todayTint)
+
 /** 按可用宽度分列，缩略图使用当前明暗模式下的真实背景和课程色。 */
 @Composable
 fun PaletteSwatchRow(
@@ -666,34 +725,28 @@ fun PaletteSwatchRow(
             else -> 4
         }
         Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            (PALETTE_NAMES.indices.toList() + -1).chunked(columns).forEach { row ->
+            PALETTE_NAMES.indices.chunked(columns).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     row.forEach { index ->
                         val selected = index == selectedIndex
-                        val preview = previews.getOrNull(index)
+                        val preview = previews[index]
                         val shape = RoundedCornerShape(10.dp)
                         Column(
                             Modifier.weight(1f).clip(shape)
-                                .selectable(selected = selected, role = Role.RadioButton) {
-                                    if (index == -1) onCustom() else onSelect(index)
-                                }
+                                .selectable(selected = selected, role = Role.RadioButton) { onSelect(index) }
                                 .padding(horizontal = 3.dp, vertical = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Box(
                                 Modifier.fillMaxWidth().height(34.dp).clip(shape)
-                                    .background(preview?.bg ?: th.surface)
+                                    .background(preview.bg)
                                     .border(if (selected) 2.dp else 1.dp, if (selected) th.accent else th.divider, shape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                when {
-                                    preview == null -> Row {
-                                        for (h in 0..300 step 60) {
-                                            Spacer(Modifier.size(6.dp, 14.dp).background(Color.hsl(h.toFloat(), 0.68f, 0.65f)))
-                                        }
-                                    }
-                                    preview.starry -> MoonMark(preview, Modifier.size(26.dp))
-                                    else -> Row(
+                                if (preview.scene != ThemeScene.Plain) {
+                                    ThemeMark(preview, Modifier.size(26.dp))
+                                } else {
+                                    Row(
                                         Modifier.fillMaxWidth(0.74f),
                                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -711,7 +764,7 @@ fun PaletteSwatchRow(
                             }
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                PALETTE_NAMES.getOrNull(index) ?: "自定义",
+                                PALETTE_NAMES[index],
                                 fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1,
                                 color = if (selected) th.textPrimary else th.textSecondary,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
@@ -720,6 +773,22 @@ fun PaletteSwatchRow(
                     }
                     repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
                 }
+            }
+            val custom = selectedIndex == -1
+            val shape = RoundedCornerShape(10.dp)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 3.dp).clip(shape)
+                    .background(th.surface)
+                    .border(if (custom) 2.dp else 1.dp, if (custom) th.accent else th.divider, shape)
+                    .selectable(selected = custom, role = Role.RadioButton, onClick = onCustom)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("自定义", fontSize = 12.sp, lineHeight = 16.sp, color = th.textPrimary,
+                    fontWeight = if (custom) FontWeight.Bold else FontWeight.Normal)
+                Spacer(Modifier.width(12.dp))
+                val rainbow = remember { Brush.horizontalGradient((0..360 step 60).map { Color.hsl(it.toFloat(), 0.68f, 0.70f) }) }
+                Spacer(Modifier.weight(1f).height(8.dp).background(rainbow, RoundedCornerShape(4.dp)))
             }
         }
     }

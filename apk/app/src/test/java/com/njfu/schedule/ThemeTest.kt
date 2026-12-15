@@ -23,33 +23,38 @@ class ThemeTest {
     }
 
     @Test
-    fun starryThemeIsAppendedToExistingPalettes() {
-        assertEquals(11, PALETTE_NAMES.size)
+    fun deerThemeIsAppendedToExistingPalettes() {
+        assertEquals(12, PALETTE_NAMES.size)
         assertEquals(PALETTE_NAMES.size, PALETTES.size)
-        assertEquals("星空", PALETTE_NAMES.last())
+        assertEquals("鹿鸣", PALETTE_NAMES.last())
         assertEquals(PALETTE_NAMES.size, PALETTE_NAMES.toSet().size)
     }
 
     @Test
     fun oldPaletteIdsStillValid() {
-        val oldNames = listOf("马卡龙", "海盐", "樱花", "抹茶", "薰衣草", "珊瑚", "晨雾", "奶油", "薄荷", "暮色")
+        val oldNames = listOf("马卡龙", "海盐", "樱花", "抹茶", "薰衣草", "珊瑚", "晨雾", "奶油", "薄荷", "暮色", "星空")
         oldNames.forEachIndexed { i, n ->
             assertEquals("老 paletteId=$i 应仍是 $n", n, PALETTE_NAMES[i])
         }
     }
 
     @Test
-    fun starrySupportsLightDarkAndCustomOverrides() {
-        val id = PALETTE_NAMES.indexOf("星空")
-        for (dark in listOf(false, true)) {
-            val th = appColors(dark, id, -1)
-            assertTrue(th.starry)
-            assertEquals(dark, th.dark)
-            assertTrue(contrast(th.textSecondary, th.bg) >= 4.5)
-            assertTrue(contrast(th.accent, th.surface) >= 4.5)
-            assertNotEquals(appColors(dark, id - 1, -1).bg, th.bg)
-            assertEquals(appColors(dark, 0, 213), appColors(dark, id, 213))
-            assertTrue(!appColors(dark, id, 213).starry)
+    fun illustratedThemesSupportLightDarkAndCustomOverrides() {
+        for (name in listOf("星空", "鹿鸣")) {
+            val id = PALETTE_NAMES.indexOf(name)
+            for (dark in listOf(false, true)) {
+                val th = appColors(dark, id, -1)
+                assertEquals(name == "星空", th.starry)
+                assertEquals(name == "鹿鸣", th.deer)
+                assertEquals(dark, th.dark)
+                assertTrue(contrast(th.textSecondary, th.bg) >= 4.5)
+                assertTrue(contrast(th.textSecondary, th.surface) >= 4.5)
+                assertTrue(contrast(th.accent, th.surface) >= 4.5)
+                assertNotEquals(appColors(dark, id - 1, -1).bg, th.bg)
+                val custom = appColors(dark, id, 213)
+                assertEquals(appColors(dark, 0, 213), custom)
+                assertTrue(!custom.starry && !custom.deer)
+            }
         }
     }
 

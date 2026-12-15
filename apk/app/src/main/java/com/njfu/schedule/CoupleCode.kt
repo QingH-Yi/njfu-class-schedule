@@ -67,7 +67,9 @@ object CoupleCode {
     }
 
     /** 解析情侣码；允许前后带聊天文字/换行（从微信、QQ 里整段复制也能识别） */
-    fun decode(raw: String): PartnerSchedule? {
+    fun decode(raw: String): PartnerSchedule? = decodeWithCode(raw)?.second
+
+    internal fun decodeWithCode(raw: String): Pair<String, PartnerSchedule>? {
         if (raw.length > MAX_TEXT_LENGTH) return null
         val token = TOKEN_RE.find(raw)?.groupValues?.get(1) ?: return null
         if (token.length < 8 || token.length > MAX_TEXT_LENGTH) return null
@@ -76,18 +78,14 @@ object CoupleCode {
             if (compressed.size > MAX_JSON_BYTES) return null
             val json = inflate(compressed)
             if (json.length > MAX_JSON_BYTES) return null
-            parsePayload(json)
+            parsePayload(json)?.let { (PREFIX + token) to it }
         } catch (_: Exception) {
             null
         }
     }
 
     /** 从一段文字里提取规范的情侣码（去掉聊天前后缀）；无法识别返回 null */
-    fun normalize(raw: String): String? {
-        if (raw.length > MAX_TEXT_LENGTH) return null
-        val token = TOKEN_RE.find(raw)?.groupValues?.get(1) ?: return null
-        return if (decode(raw) != null) PREFIX + token else null
-    }
+    fun normalize(raw: String): String? = decodeWithCode(raw)?.first
 
     /** 分享给对方的完整文案 */
     fun shareText(code: String): String =

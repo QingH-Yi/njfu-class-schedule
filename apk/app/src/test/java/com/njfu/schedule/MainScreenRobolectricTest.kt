@@ -140,9 +140,9 @@ class MainScreenRobolectricTest {
     }
 
     @Test
-    @Config(sdk = [34], qualifiers = "w411dp-h1600dp-mdpi")
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
     fun teacherVisibleEvenWithLongCourseName() {
-        // 超长课名 + 有教室：课名/教室/老师都要能显示（字号自适应，不裁掉老师）。
+        // 窄屏单节课放不下完整课名和教室时，教师仍要可见。
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         Repository.init(ctx)
         Repository.checkUpdate = false
@@ -153,7 +153,8 @@ class MainScreenRobolectricTest {
             Schedule(
                 term = "2026-2027-1", termStartMonday = "2026-08-31", campus = "xz",
                 courses = listOf(
-                    Course("c1", "工程经济管理概论[社会认知类]（分组01）", "王老师", "50320", 1, 1, 1, (3..8).toList())
+                    Course("c1", "面向复杂工程场景的人工智能系统设计与实践", "王老师",
+                        "实验教学中心第三教学楼 50320", 1, 1, 1, (3..8).toList())
                 )
             )
         )
@@ -270,20 +271,20 @@ class MainScreenRobolectricTest {
         rule.waitForIdle()
     }
 
+    private fun scrollSettingsTo(text: String): SemanticsNodeInteraction {
+        rule.onNodeWithTag("settingsList").performScrollToNode(androidx.compose.ui.test.hasText(text))
+        return rule.onNodeWithText(text)
+    }
+
     @Test
     @Config(sdk = [34], qualifiers = "w411dp-h1600dp-mdpi")
     fun settingsDialogShowsAllSections() {
         // 设置界面美化后仍要能看到全部分组（回归：重构行式卡片别把某组漏掉）。
         openSettings()
         assertTrue("应有'设置'标题", hasText("设置"))
-        assertTrue("应有账号分组", hasText("账号与导入"))
-        assertTrue("应有一周起点分组", hasText("一周起点"))
-        assertTrue("应有色系分组", hasText("色系"))
-        assertTrue("应有外观分组", hasText("外观"))
-        assertTrue("应有背景分组", hasText("背景图片"))
-        assertTrue("应有更新分组", hasText("更新"))
-        assertTrue("应有学期分组", hasText("学期"))
-        assertTrue("应有关于分组", hasText("关于"))
+        for (section in listOf("色系", "外观", "一周起点", "账号与导入", "情侣课表", "背景图片", "更新", "学期", "导出", "关于")) {
+            scrollSettingsTo(section).assertIsDisplayed()
+        }
     }
 
     @Test
@@ -291,15 +292,10 @@ class MainScreenRobolectricTest {
     fun settingsShowsKeyControlsAndPalettes() {
         // 关键控件与 4 个色系名都要在（色系改成色板后名字仍需可见）。
         openSettings()
-        assertTrue("应有学号输入", hasText("学号 / 账号"))
-        assertTrue("应有自动更新开关", hasText("打开时自动更新"))
-        assertTrue("应有一周起点分段", hasText("每周从哪天开始"))
-        assertTrue("应列出马卡龙色系", hasText("马卡龙"))
-        assertTrue("应列出海盐色系", hasText("海盐"))
-        assertTrue("应列出樱花色系", hasText("樱花"))
-        assertTrue("应列出抹茶色系", hasText("抹茶"))
-        assertTrue("应有主题模式分段", hasText("主题模式"))
-        assertTrue("应有第一周周一", hasText("第一周周一"))
+        for (control in listOf("马卡龙", "海盐", "樱花", "抹茶", "主题模式", "每周从哪天开始",
+            "学号 / 账号", "打开时自动更新", "第一周周一")) {
+            scrollSettingsTo(control).assertIsDisplayed()
+        }
     }
 
     @Test
@@ -324,9 +320,9 @@ class MainScreenRobolectricTest {
         fun previewTheme() {
             rule.onNodeWithTag("settingsButton").performClick()
             rule.onNodeWithText("色系").assertIsDisplayed()
-            rule.onNodeWithText(name).performScrollTo().assertIsDisplayed().performClick()
+            scrollSettingsTo(name).assertIsDisplayed().performClick()
             rule.onNodeWithText(name).assertIsSelected()
-            rule.onNodeWithText("深色").performScrollTo().assertIsDisplayed().performClick()
+            scrollSettingsTo("深色").assertIsDisplayed().performClick()
             rule.onNodeWithText("深色").assertIsSelected()
         }
         previewTheme()
@@ -347,8 +343,8 @@ class MainScreenRobolectricTest {
         assertEquals(name == "星空", colors.starry)
         assertEquals(name == "鹿鸣", colors.deer)
         rule.onNodeWithTag("settingsButton").performClick()
-        rule.onNodeWithText(name).assertIsSelected()
-        rule.onNodeWithText("自定义").performScrollTo().assertIsDisplayed().performClick()
+        scrollSettingsTo(name).assertIsSelected()
+        scrollSettingsTo("自定义").assertIsDisplayed().performClick()
         rule.onNodeWithText("保存").performClick()
         rule.waitForIdle()
         assertTrue(Repository.customHue in 0..359)

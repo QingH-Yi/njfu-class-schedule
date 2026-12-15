@@ -91,18 +91,15 @@ object HttpGrabber {
             jar["jwxt.njfu.edu.cn"]?.get("bzb_jsxsd")?.isNotEmpty() == true
     }
 
-    fun cookieSnapshot(): String = jar.snapshot()
-
     /** 抓取结果 */
     class Result(
         val tableHtml: String,      // 课表页 HTML（标准页或门户页，JwxtParser 两种都认）
         val creditHtml: String?,    // 学分页 HTML（含 item-box 学分），可能为 null
-        val fromStandard: Boolean   // 是否标准课表页（xskb_list）
+        val fromStandard: Boolean,  // 是否标准课表页（xskb_list）
+        val cookies: String
     )
 
     // ------------------------------------------------------------------
-
-    private var jar = CookieJar()
 
     /** 页面特征分类 */
     internal enum class PageKind { COURSE_TABLE, LOADKB_TABLE, CAS_LOGIN, ENTRY_CHOICE, NOTICE_JSON, EMPTY, OTHER }
@@ -129,22 +126,22 @@ object HttpGrabber {
         user: String, pass: String, term: String,
         persistedCookies: String?, onStatus: (String) -> Unit
     ): Result {
-        jar = CookieJar()
+        val jar = CookieJar()
         if (!persistedCookies.isNullOrEmpty()) jar.restore(persistedCookies)
 
         // ---- 第 1 步：带已有 Cookie 直取课表页（最快路径）----
         onStatus("正在连接教务系统…")
-        var body = fetchBody("$HOST/jsxsd/xskb/xskb_list.do")
+        var body = jar.fetchBody("$HOST/jsxsd/xskb/xskb_list.do")
         var kind = classify(body)
         if (kind == PageKind.COURSE_TABLE) {
             onStatus("已登录，正在读取课表…")
-            return finishStandard(body, term, onStatus)
+            return jar.finishStandard(body, onStatus)
         }
 
         // ---- 第 2 步：CAS 登录（SSO 或密码，动态判断）----
         onStatus("正在登录统一身份认证…")
         val service = URLEncoder.encode("$HOST/jsxsd/framework/xsMainV.jsp", "UTF-8")
-        body = fetchBody("$CAS_URL?service=$service")
+        body = jar.fetchBody("$CAS_URL?service=$service")
         kind = classify(body)
         if (kind == PageKind.CAS_LOGIN) {
             // 需要 login 表单（SSO 失效或没有）→ 密码登录
@@ -157,7 +154,7 @@ object HttpGrabber {
                 }
             val form = "username=${urlEnc(user)}&password=${urlEnc(sudyRsa(pass))}" +
                     "&encrypted=true&loginType=1&execution=${urlEnc(execution)}&_eventId=submit"
-            body = fetchPost("$CAS_URL?service=$service", form)
+            body = jar.fetchPost("$CAS_URL?service=$service", form)
             if (body.contains("账号或密码错误")) throw GrabException("账号或密码错误")
             if (body.contains("请输入验证码") || body.contains("captchaError")) throw GrabException("需要验证码")
             onStatus("登录成功，正在进入教务系统…")
@@ -168,47 +165,47 @@ object HttpGrabber {
         // ---- 第 3 步：入口选择页（选课期特有，动态判断）----
         if (kind == PageKind.ENTRY_CHOICE || body.contains("进入首页")) {
             onStatus("正在进入教务系统…")
-            body = fetchBody("$HOST/jsxsd/framework/xsMainV.jsp")
+            body = jar.fetchBody("$HOST/jsxsd/framework/xsMainV.jsp")
             kind = classify(body)
         }
 
         // ---- 第 4 步：拿课表（标准页优先；被拦则走门户内嵌课表）----
-        body = fetchBody("$HOST/jsxsd/xskb/xskb_list.do")
+        body = jar.fetchBody("$HOST/jsxsd/xskb/xskb_list.do")
         kind = classify(body)
         if (kind == PageKind.COURSE_TABLE) {
             onStatus("正在读取课表…")
-            return finishStandard(body, term, onStatus)
+            return jar.finishStandard(body, onStatus)
         }
         onStatus("正在从门户读取课表…")
-        body = fetchBody("$HOST/jsxsd/framework/xsMainV_new.htmlx?t1=1")
+        body = jar.fetchBody("$HOST/jsxsd/framework/xsMainV_new.htmlx?t1=1")
         kind = classify(body)
-        if (kind == PageKind.LOADKB_TABLE) return Result(body, body, false)
+        if (kind == PageKind.LOADKB_TABLE) return Result(body, body, false, jar.snapshot())
         // 最后一搏：独立 loadkb 页（需要 GUID）
         val guid = Regex("data-value=\"([0-9A-Fa-f]{32})\"").find(body)?.groupValues?.get(1)
         if (guid != null) {
             val q = if (term.isEmpty()) "rq=all&sjmsValue=$guid&xswk=false"
                     else "rq=all&sjmsValue=$guid&xnxqid=${urlEnc(term)}&xswk=false"
-            body = fetchBody("$HOST/jsxsd/framework/mainV_index_loadkb.htmlx?$q")
-            if (classify(body) == PageKind.LOADKB_TABLE) return Result(body, body, false)
+            body = jar.fetchBody("$HOST/jsxsd/framework/mainV_index_loadkb.htmlx?$q")
+            if (classify(body) == PageKind.LOADKB_TABLE) return Result(body, body, false, jar.snapshot())
         }
         throw GrabException("教务系统未返回课表（可能处于选课期）")
     }
 
     /** 标准课表页成功后，顺带抓学分页（xsMainV_new 含 item-box 学分） */
-    private fun finishStandard(tableHtml: String, term: String, onStatus: (String) -> Unit): Result {
+    private fun CookieJar.finishStandard(tableHtml: String, onStatus: (String) -> Unit): Result {
         onStatus("正在爬学分…")
         val credit = try {
             val h = fetchBody("$HOST/jsxsd/framework/xsMainV_new.htmlx?t1=1")
             h.takeIf { occurrences(it, "item-box") > 3 }
         } catch (e: Exception) { null }
-        return Result(tableHtml, credit, true)
+        return Result(tableHtml, credit, true, snapshot())
     }
 
     // ---------------------- HTTP 基础 ----------------------
 
-    private fun fetchBody(url: String): String = fetch(url, 0)
+    private fun CookieJar.fetchBody(url: String): String = fetch(url, 0)
 
-    private fun fetch(url: String, depth: Int): String {
+    private fun CookieJar.fetch(url: String, depth: Int): String {
         if (depth > MAX_REDIRECT) throw GrabException("重定向过多")
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = "GET"
@@ -218,11 +215,11 @@ object HttpGrabber {
         conn.setRequestProperty("User-Agent", MainActivity.DESKTOP_UA)
         conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
-        jar.headerFor(url)?.let { conn.setRequestProperty("Cookie", it) }
+        headerFor(url)?.let { conn.setRequestProperty("Cookie", it) }
         val status = conn.responseCode
         val setCookies = conn.headerFields?.filterKeys { it.equals("Set-Cookie", true) }?.values ?: emptyList()
         val domain = if (url.contains("uia.njfu.edu.cn")) "uia.njfu.edu.cn" else "jwxt.njfu.edu.cn"
-        if (setCookies.isNotEmpty()) jar.store(domain, setCookies.flatten())
+        if (setCookies.isNotEmpty()) store(domain, setCookies.flatten())
         val body = readBody(conn)
         // 重定向：手动跟随并携带 Cookie（HttpURLConnection 默认不跨协议跟随）
         if (status in listOf(301, 302, 303, 307)) {
@@ -238,9 +235,9 @@ object HttpGrabber {
         return body
     }
 
-    private fun fetchPost(url: String, form: String): String = fetchPost(url, form, 0)
+    private fun CookieJar.fetchPost(url: String, form: String): String = fetchPost(url, form, 0)
 
-    private fun fetchPost(url: String, form: String, depth: Int): String {
+    private fun CookieJar.fetchPost(url: String, form: String, depth: Int): String {
         if (depth > MAX_REDIRECT) throw GrabException("重定向过多")
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
@@ -253,11 +250,11 @@ object HttpGrabber {
         conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         conn.setRequestProperty("Origin", "https://uia.njfu.edu.cn")
         conn.setRequestProperty("Referer", url)
-        jar.headerFor(url)?.let { conn.setRequestProperty("Cookie", it) }
+        headerFor(url)?.let { conn.setRequestProperty("Cookie", it) }
         conn.outputStream.use { it.write(form.toByteArray(Charsets.UTF_8)) }
         val status = conn.responseCode
         val setCookies = conn.headerFields?.filterKeys { it.equals("Set-Cookie", true) }?.values ?: emptyList()
-        if (setCookies.isNotEmpty()) jar.store("uia.njfu.edu.cn", setCookies.flatten())
+        if (setCookies.isNotEmpty()) store("uia.njfu.edu.cn", setCookies.flatten())
         val body = readBody(conn)
         if (status in listOf(301, 302, 303, 307)) {
             conn.getHeaderField("Location")?.let { loc ->

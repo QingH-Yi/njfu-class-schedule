@@ -26,6 +26,7 @@
         <activity
             android:name=".ImportActivity"
             android:exported="false"
+            android:windowSoftInputMode="adjustResize"
             android:label="导入课表" />
 
         <!-- 导出的课表文件要先写到应用私有目录再交给 QQ/微信，需要 FileProvider 授权 -->

@@ -7,7 +7,7 @@ package com.njfu.schedule
 
 /**
  * 把一天里"同名且上下相邻（上一节结束正好接下一节开始）"的课合并成一个跨节大格。
- * 仅用于【显示】；不改动存储数据。返回的 Course 取第一段的名称/老师/教室，节次跨到末段。
+ * 仅用于【显示】；节次跨到末段。老师、教室或显示信息不同时保留各自的课卡。
  *
  * 例：高数 1-2 节 + 高数 3-4 节（同名、紧挨着）→ 合成一个 1-4 节的大格。
  * 中间有空档（如 1-2 与 5-6）或名字不同则不合。
@@ -21,6 +21,9 @@ fun mergeSameNameVertical(dayCourses: List<Course>): List<Course> {
         if (last != null &&
             last.day == c.day &&
             last.name.trim() == c.name.trim() &&
+            last.teacher.trim() == c.teacher.trim() &&
+            last.location.trim() == c.location.trim() &&
+            last.note.orEmpty() == c.note.orEmpty() &&
             last.endPeriod + 1 == c.startPeriod
         ) {
             out[out.size - 1] = last.copy(endPeriod = c.endPeriod, endTime = c.endTime)
@@ -69,7 +72,7 @@ fun courseKeyOf(c: Course): String = "${c.name}|${c.day}|${c.startPeriod}"
 fun unionRoundResults(results: List<ParseResult>): ParseResult {
     if (results.size == 1) return results[0]
     val term = results.firstOrNull { it.term.isNotEmpty() }?.term ?: ""
-    val deduped = results.flatMap { it.courses }.distinctBy {
+    val deduped = results.filter { it.term.isEmpty() || it.term == term }.flatMap { it.courses }.distinctBy {
         "${it.name}|${it.day}|${it.startPeriod}|${it.endPeriod}|" +
                 "${it.teacher}|${it.location}|${it.kind}|${it.weeks}"
     }
@@ -104,9 +107,17 @@ fun mergeCreditRounds(rounds: List<Map<String, String>>): Map<String, String> {
  */
 fun unionSameSlotCourses(courses: List<Course>): List<Course> {
     if (courses.size < 2) return courses
+    // 导入多轮的同一节课可能只在一轮有教师。周次和教室必须匹配，避免混入同名分组的教师。
+    val teachersByMeeting = courses.filter { !it.edited && it.teacher.isNotBlank() }
+        .groupBy(::teacherMeetingKey)
     val out = ArrayList<Course>(courses.size)
     val index = HashMap<String, MutableList<Int>>()
-    for (c in courses) {
+    for (course in courses) {
+        val teacher = if (!course.edited && course.teacher.isBlank()) {
+            teachersByMeeting[teacherMeetingKey(course)]?.map { it.teacher.trim() }
+                ?.distinct()?.singleOrNull()
+        } else null
+        val c = if (teacher != null) course.copy(teacher = teacher) else course
         val slot = "${c.name.trim()}|${c.day}|${c.startPeriod}|${c.endPeriod}|" +
                 "${c.teacher.trim()}|${c.location.trim()}|${c.kind}"
         val candidates = index.getOrPut(slot) { mutableListOf() }
@@ -136,4 +147,7 @@ fun unionSameSlotCourses(courses: List<Course>): List<Course> {
     return out
 }
 
+private fun teacherMeetingKey(c: Course) = listOf(
+    c.name.trim(), c.day, c.startPeriod, c.endPeriod, c.location.trim(), c.kind, c.weeks.sorted()
+)
 

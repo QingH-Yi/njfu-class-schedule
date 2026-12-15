@@ -107,6 +107,9 @@ class CoupleFlowRobolectricTest {
         rule.onNodeWithTag("coupleBind").performScrollTo()
         rule.waitForIdle()
         rule.onNodeWithTag("coupleBind").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("导入中…").fetchSemanticsNodes().isEmpty()
+        }
         rule.waitForIdle()
     }
 
@@ -235,7 +238,11 @@ class CoupleFlowRobolectricTest {
         rule.setContent { ScheduleApp(mutableStateOf(0)) }
         rule.waitForIdle()
         rule.onNodeWithTag("coupleButton").performClick()
-        rule.waitForIdle()
+        rule.waitUntil(3000) {
+            !rule.onNodeWithTag("coupleCopy").fetchSemanticsNode().config.contains(
+                androidx.compose.ui.semantics.SemanticsProperties.Disabled
+            )
+        }
         rule.onNodeWithTag("coupleCopy").performClick()
         rule.waitForIdle()
 

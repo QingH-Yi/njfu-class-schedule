@@ -23,10 +23,12 @@ object Repository {
     private lateinit var sp: SharedPreferences
     // 最近一次成功解析的课表。存储 JSON 损坏时用它兜底：
     // 若直接返回空 Schedule，后续任何 saveSchedule（切校区/存设置）都会把空课表写回 = 清库。
-    private var lastGoodSchedule: Schedule? = null
+    @Volatile private var lastGoodSchedule: Pair<String, Schedule>? = null
 
     fun init(context: Context) {
-        sp = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        val prefs = context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        if (!::sp.isInitialized || sp !== prefs) lastGoodSchedule = null
+        sp = prefs
     }
 
     // JSON 里取字符串：缺失 / null / 类型不对 一律回退默认值。
@@ -39,6 +41,8 @@ object Repository {
     // ---- 课表 ----
     fun loadSchedule(): Schedule {
         val json = sp.getString(K_SCHEDULE, null) ?: return Schedule()
+        val lastGood = lastGoodSchedule
+        if (lastGood?.first == json) return lastGood.second
         val parsed = try {
             parseScheduleJson(json)
         } catch (e: Exception) {
@@ -47,9 +51,9 @@ object Repository {
         if (parsed == null) {
             // 坏 JSON 留底供找回；返回最近一次成功解析的课表，绝不让"空课表"流进界面
             sp.edit().putString("schedule_corrupt", json).apply()
-            return lastGoodSchedule ?: Schedule()
+            return lastGood?.second ?: Schedule()
         }
-        lastGoodSchedule = parsed
+        lastGoodSchedule = json to parsed
         return parsed
     }
 
@@ -150,13 +154,22 @@ object Repository {
         val cur = loadSchedule()
         // 整表覆盖时保留用户写的备忘录和学分，按位置和周次匹配旧课。
         val bySlot = cur.courses.groupBy(::courseKeyOf)
+        val sameTerm = term.isNotBlank() && term == cur.term
         val restore = if (keepEdited) emptyMap() else deletedMeta()
         var merged = newCourses.map { c ->
             val key = courseKeyOf(c)
-            val old = matchAtSlot(bySlot[key].orEmpty(), c)
+            val candidates = bySlot[key].orEmpty()
+            val old = matchAtSlot(candidates, c)
             // 恢复删除时只给缺失的课找回备忘录，不能覆盖另一组周次仍在使用的内容。
             val saved = if (old == null) restore[key] else null
             c.copy(
+                teacher = if (c.teacher.isBlank() && sameTerm) {
+                    candidates.asSequence().filter {
+                        !it.edited && it.endPeriod == c.endPeriod && it.kind == c.kind &&
+                            it.weeks == c.weeks && it.location.trim() == c.location.trim() &&
+                            it.teacher.isNotBlank()
+                    }.map { it.teacher }.distinct().singleOrNull() ?: c.teacher
+                } else c.teacher,
                 note = old?.note ?: saved?.first?.ifEmpty { null } ?: c.note,
                 credit = old?.credit ?: saved?.second?.ifEmpty { null } ?: c.credit
             )
@@ -636,17 +649,20 @@ object Repository {
 
     /** 绑定 TA 的情侣码（先规范化并校验，成功才落盘） */
     fun savePartnerCode(raw: String): PartnerSchedule? {
-        val norm = CoupleCode.normalize(raw) ?: return null
-        val p = CoupleCode.decode(norm) ?: return null
-        coupleCode = norm
-        coupleBoundAt = System.currentTimeMillis()
-        return p
+        val (code, partner) = CoupleCode.decodeWithCode(raw) ?: return null
+        saveValidatedPartnerCode(code)
+        return partner
+    }
+
+    internal fun saveValidatedPartnerCode(code: String) {
+        sp.edit().putString("couple_code", code)
+            .putLong("couple_bound_at", System.currentTimeMillis())
+            .putBoolean("couple_view", true).apply()
     }
 
     /** 解除情侣课表绑定 */
     fun clearPartner() {
-        sp.edit().remove("couple_code").remove("couple_bound_at").apply()
-        coupleView = false
+        sp.edit().remove("couple_code").remove("couple_bound_at").putBoolean("couple_view", false).apply()
     }
 
     // ---- 课程投票（唯一会上网的功能）----

@@ -1,8 +1,7 @@
 package com.njfu.schedule
 
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -42,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -399,12 +399,7 @@ fun resolveDark(mode: String, invert: Boolean, systemDark: Boolean): Boolean {
     return dark xor invert
 }
 
-/**
- * 带缩放+淡入淡出动画的弹窗：圆角大卡片风格。
- * 进入用 spring（轻微回弹，收尾自然），退出用 tween 快速收走；
- * 纵向比横向略微"拉伸"一点（scaleY 略大于 scaleX），像被轻轻撑开，比等比缩放更有手感。
- * content 里的按钮调用 close() 触发退出动画后再真正关闭。
- */
+/** 用同一层绘制缩放和淡入淡出，正文排版不随动画帧变化。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MacDialog(
@@ -414,20 +409,14 @@ fun MacDialog(
 ) {
     val progress = remember { Animatable(0f) }
     var exiting by remember { mutableStateOf(false) }
-    // 键盘是否弹起：弹起时返回键应该先收键盘，而不是把整个弹窗关掉（会丢输入）
-    val imeVisible = WindowInsets.isImeVisible
-    val imeController = LocalSoftwareKeyboardController.current
-    BackHandler(enabled = imeVisible) {
-        imeController?.hide()
-    }
+    val dismiss by rememberUpdatedState(onDismissRequest)
     val close = { exiting = true }
-    // 退出动画结束就移除窗口，避免固定延时期间拦住下一次点击。
     LaunchedEffect(exiting) {
         if (exiting) {
-            progress.animateTo(0f, tween(150))
-            onDismissRequest()
+            progress.animateTo(0f, tween(110))
+            dismiss()
         } else {
-            progress.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow))
+            progress.animateTo(1f, tween(170, easing = FastOutSlowInEasing))
         }
     }
 
@@ -435,27 +424,21 @@ fun MacDialog(
         onDismissRequest = { close() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        val keyboard = LocalSoftwareKeyboardController.current
+        BackHandler(enabled = WindowInsets.isImeVisible) { keyboard?.hide() }
         Box(Modifier.fillMaxWidth().padding(horizontal = 22.dp), contentAlignment = Alignment.Center) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = color,
                 shadowElevation = 8.dp,
                 modifier = Modifier.graphicsLayer {
-                    // 进入时纵向先"撑开"再回落（scaleY 略大于 scaleX），退出时同步收拢
-                    scaleX = 0.90f + 0.10f * progress.value
-                    scaleY = 0.86f + 0.14f * progress.value
-                    alpha = progress.value
+                    val fraction = progress.value
+                    scaleX = 0.97f + 0.03f * fraction
+                    scaleY = scaleX
+                    alpha = fraction
                 }
             ) {
-                Column(
-                    Modifier
-                        .padding(horizontal = 20.dp, vertical = 18.dp)
-                        .graphicsLayer {
-                            // 内容随弹窗展开淡入 + 轻微上移，进场更有层次（有限时长，不阻塞测试 idle）
-                            alpha = ((progress.value - 0.45f) / 0.55f).coerceIn(0f, 1f)
-                            translationY = (1f - progress.value) * 18f
-                        }
-                ) {
+                Column(Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
                     content(close)
                 }
             }

@@ -17,11 +17,12 @@ object JwxtParser {
     )
 
     // 热点正则预编译（解析一页要跑几百次，别在函数里反复 Regex(...)）
-    private val RE_PERIOD_SMALL = Regex("([0-9][0-9\\-~,，\\s]*)\\s*小\\s*节")
-    private val RE_PERIOD_RANGE = Regex("(\\d{1,2}(?:\\s*[-~—–]\\s*\\d{1,2}){1,3})\\s*[大小]?节")
-    private val RE_NUM_RANGE = Regex("(\\d+)\\s*[-~—–]\\s*(\\d+)|(\\d+)")
+    private val RE_PERIOD_SMALL = Regex("([0-9][0-9\\-~～—–,，\\s]*)\\s*小\\s*节")
+    private val RE_PERIOD_RANGE = Regex("(\\d{1,2}(?:\\s*[-~～—–]\\s*\\d{1,2}){1,3})\\s*[大小]?节")
+    private val RE_NUM_RANGE = Regex("(\\d+)\\s*[-~～—–]\\s*(\\d+)|(\\d+)")
     private val RE_ROW_RANGE = Regex("(\\d+)\\s*[-~—–]\\s*(\\d+)")
     private val RE_DAJIE = Regex("第\\s*([一二三四五六])\\s*大节")
+    private val RE_TEACHER = Regex("^(?:任课教师|授课教师|教师|老师|任课)\\s*[:：]\\s*(.+)$")
 
     fun parseHtml(html: String): ParseResult? {
         val doc = Jsoup.parse(html)
@@ -251,7 +252,7 @@ object JwxtParser {
                     if (candidates.size == 1) c = c.copy(name = candidates[0])
                 }
                 if (c.teacher.isEmpty()) {
-                    val t = courses.firstOrNull { it.name == c.name && it.teacher.isNotEmpty() }?.teacher
+                    val t = teachersOf[c.name]?.singleOrNull()
                     if (t != null) c = c.copy(teacher = t)
                 }
                 if (c.location.isEmpty()) {
@@ -320,6 +321,12 @@ object JwxtParser {
 
         for (i in lines.indices) {
             val l = lines[i]
+            val teacher = RE_TEACHER.matchEntire(l)?.groupValues?.get(1)?.trim()
+            if (teacher != null) {
+                if (teacher.isNotEmpty()) c.teachers.add(teacher)
+                used[i] = true
+                continue
+            }
             val pl = parsePeriodList(l)
             if (pl != null) {
                 if (periodList == null) {
@@ -327,14 +334,15 @@ object JwxtParser {
                     // 只有该行确实含"周"时才取周次（如 "01~02~03小节 第3-8周"）；
                     // 否则纯节次行 "01~02~03节" 会被误当成周次 [1,2,3]。
                     if (l.contains("周")) {
-                        val wk = parseWeeks(l.replace(Regex("\\d+(?:\\s*[-~—–]\\s*\\d+)+\\s*小节"), " "))
+                        val wk = parseWeeks(RE_PERIOD_SMALL.replace(l, " "))
                         if (wk.isNotEmpty() && c.weeks.isEmpty()) c.weeks = wk
                     }
                     // 该行去掉节次/周次后若还残留课名，单独取出来；否则整行消费会让课名丢失
                     val residual = l
                         .replace(Regex("\\[[^\\]]*\\d+[^\\]]*节[^\\]]*\\]"), " ")
-                        .replace(Regex("\\d{1,2}(?:\\s*[-~—–]\\s*\\d{1,2}){1,3}\\s*小?节"), " ")
-                        .replace(Regex("\\d+(?:\\s*[-~—–,]\\s*\\d+)*\\s*\\(?周\\)?"), " ")
+                        .replace(RE_PERIOD_SMALL, " ")
+                        .replace(RE_PERIOD_RANGE, " ")
+                        .replace(Regex("第?\\s*\\d+(?:\\s*[-~～—–,]\\s*\\d+)*\\s*\\(?周\\)?"), " ")
                     val rn = norm(residual)
                     if (rn.isNotEmpty() && c.name.isEmpty()) c.name = rn
                 }
@@ -348,11 +356,8 @@ object JwxtParser {
             if (t != null && c.startTime.isEmpty()) {
                 c.startTime = t.first; c.endTime = t.second; used[i] = true; continue
             }
-            val tm = Regex("^(?:教师|老师|任课)\\s*[:：]\\s*(.+)$").find(l)
-            if (tm != null && c.teacher.isEmpty()) {
-                c.teacher = tm.groupValues[1].trim(); used[i] = true; continue
-            }
         }
+        c.teacher = c.teachers.joinToString(",")
 
         var sp: Int? = null; var ep: Int? = null
         if (periodList != null) { sp = periodList.first(); ep = periodList.last() }
@@ -362,8 +367,6 @@ object JwxtParser {
             c.name = rest[0]
             for (j in 1 until rest.size) {
                 val line = rest[j]
-                val tm2 = Regex("^(?:教师|老师|任课)\\s*[:：]\\s*(.+)$").find(line)
-                if (tm2 != null) { if (c.teacher.isEmpty()) c.teacher = tm2.groupValues[1].trim(); continue }
                 val looksPlace = Regex("(楼|教|实验|馆|室|区|号楼|\\d{2,4})").containsMatchIn(line) && !line.contains("@")
                 // 在线教学类文本是"地点"（放教室栏），绝不当老师
                 if (line.contains("在线")) { if (c.location.isEmpty()) c.location = line; continue }
@@ -421,7 +424,7 @@ object JwxtParser {
                 }
                 "教室" -> if (text !in cur.rooms) cur.rooms.add(text)
                 "教学楼" -> if (cur.building.isEmpty()) cur.building = text.trim('【', '】')
-                "教师" -> if (text !in cur.teachers) cur.teachers.add(text)
+                "教师", "任课教师", "授课教师", "老师" -> cur.teachers.add(text)
             }
         }
 
@@ -469,8 +472,7 @@ object JwxtParser {
      * （标准课表页），都取不到则退回整格单课解析。与 web/js/parser.js 的 parseCellMulti 同步。
      */
     private fun parseCellMulti(el: Element): List<Pair<CellInfo, Pair<Int?, Int?>>> {
-        val hasTitles = el.select("font[title]").isNotEmpty()
-        val noGuess = !hasTitles   // 无 title 的页面才允许老回退
+        val allowFallback = el.selectFirst("font[title]") == null
         val boxes = el.select("span.box").filter { it.select("p").isNotEmpty() }
         val itemBoxes = el.select("div.item-box")
         if (boxes.isNotEmpty() && itemBoxes.isNotEmpty()) {
@@ -482,51 +484,58 @@ object JwxtParser {
                 val parts = ib.html().split(Regex("(?=<p[\\s>])"))
                 val chunks = parts.filter { it.contains("</p>") }
                 for (ch in chunks) {
-                    val parsed = parseCellBlocks(ch, noGuess).firstOrNull() ?: continue
+                    val parsed = parseCellBlocks(ch, allowFallback = true).firstOrNull() ?: continue
                     val (c, p) = parsed
                     if (c.name.isEmpty()) continue
                     val sig = "${c.name}|${p.first}|${p.second}|${c.location}|${c.weeks.joinToString(",")}"
-                    entries.putIfAbsent(sig, parsed)
+                    val previous = entries[sig]
+                    if (previous == null || (previous.first.teacher.isBlank() && c.teacher.isNotBlank())) {
+                        entries[sig] = parsed
+                    } else if (c.teacher.isNotBlank() && previous.first.teacher != c.teacher) {
+                        entries.putIfAbsent("$sig|" + c.teacher, parsed)
+                    }
                 }
             }
-            if (entries.isEmpty()) return emptyList()
             // 2) 卡片教师按"截断名前缀 + 周次一致"匹配给条目（前缀可能同头，如
             //    "电气工程学..."同时是学科前沿和专业英语的头，靠卡片上的周次区分）
             //    注意：卡片周次要剥掉"01~02~03小节"（否则 1,2,3 会混进周次），
             //    教师带".."结尾是页面自身截断，不可信、当没有用。
             val used = mutableSetOf<String>()
-            val tmRe = Regex("^(?:教师|老师|任课)\\s*[:：]\\s*(.+)$")
-            val xjRe = Regex("\\d{1,2}(?:[~～\\-—–]\\d{1,2})*\\s*小节")
             for (b in boxes) {
                 val lines = boxLinesOf(b)
                 val name = lines.firstOrNull() ?: continue
-                val teachers = lines.mapNotNull { tmRe.find(it)?.groupValues?.get(1)?.trim() }
+                val teachers = lines.mapNotNull { RE_TEACHER.matchEntire(it)?.groupValues?.get(1)?.trim() }
                     .filter { it.isNotEmpty() && !it.endsWith("..") && !it.endsWith("…") }
                 val boxText = norm(b.select("span.text").text().ifEmpty { b.ownText() })
-                val boxWeeks = parseWeeks(xjRe.replace(boxText, " "))
+                val boxWeeks = parseWeeks(RE_PERIOD_SMALL.replace(boxText, " "))
                 val stem = name.removeSuffix("...").removeSuffix("…")
-                fun candidate(): MutableMap.MutableEntry<String, Pair<CellInfo, Pair<Int?, Int?>>>? {
-                    val pool = entries.entries.filter { (k, v) ->
-                        v.first.teacher.isEmpty() && v.first.name.startsWith(stem) && k !in used
-                    }
-                    // 优先周次与卡片一致的；否则（卡片周次解析失败时）取唯一前缀命中
-                    return pool.firstOrNull { it.value.first.weeks == boxWeeks && boxWeeks.isNotEmpty() }
-                        ?: if (pool.size == 1 && boxWeeks.isEmpty()) pool[0] else null
+                val periods = parsePeriodList(boxText.replace(Regex("第[^节]{1,20}周"), " "))
+                val matching = entries.entries.filter { (_, value) ->
+                    val course = value.first
+                    (course.name == name || (stem != name && course.name.startsWith(stem))) &&
+                        (boxWeeks.isEmpty() || course.weeks.isEmpty() || course.weeks == boxWeeks) &&
+                        (periods == null || value.second.first == null ||
+                            value.second == (periods.first() to periods.last()))
                 }
-                val hit = candidate()
-                if (hit != null && teachers.isNotEmpty()) {
-                    hit.value.first.teacher = teachers.joinToString(",")
-                    used.add(hit.key)
-                } else if (hit == null) {
+                val teacher = teachers.distinct().joinToString(",")
+                val available = matching.filter { it.key !in used }
+                val exactWeek = available.filter { boxWeeks.isNotEmpty() && it.value.first.weeks == boxWeeks }
+                val hit = (exactWeek.ifEmpty { available }).singleOrNull()
+                if (hit != null) {
+                    val course = hit.value.first
+                    if (course.teacher.isBlank()) course.teacher = teacher
+                    if (course.weeks.isEmpty()) course.weeks = boxWeeks
+                    if (teacher.isNotEmpty()) used.add(hit.key)
+                } else if (matching.isEmpty()) {
                     // 3) 卡片没有对应条目（浮层被另一门课占位）：由卡片直接建课
                     //    （截断名，页面级补全会用同页完整名替换）
                     val c = CellInfo()
                     c.name = name
-                    c.teacher = teachers.joinToString(",")
-                    if (c.name.isNotEmpty() && (parsePeriodList(boxText.replace(Regex("第[^节]{1,20}周"), " ")) != null || boxWeeks.isNotEmpty())) {
+                    c.teacher = teacher
+                    if (c.name.isNotEmpty() && (periods != null || boxWeeks.isNotEmpty())) {
                         c.weeks = boxWeeks
-                        val pl = parsePeriodList(boxText.replace(Regex("第[^节]{1,20}周"), " "))
-                        entries["BOX|$name"] = c to (pl?.firstOrNull() to pl?.lastOrNull())
+                        entries["BOX|$name|$boxWeeks|$periods|$teacher"] =
+                            c to (periods?.firstOrNull() to periods?.lastOrNull())
                     }
                 }
             }
@@ -534,7 +543,7 @@ object JwxtParser {
         }
         if (itemBoxes.size >= 1) {
             val out = ArrayList<Pair<CellInfo, Pair<Int?, Int?>>>()
-            for (b in itemBoxes) out.addAll(parseCellBlocks(b.html(), noGuess))
+            for (b in itemBoxes) out.addAll(parseCellBlocks(b.html(), allowFallback))
             if (out.isNotEmpty()) return mergeLayerGroups(out)
         }
         // 标准课表页：每格多个呈现层——div.kbcontent1（显示层：课名/周次/教室，通常无教师）
@@ -544,12 +553,12 @@ object JwxtParser {
         if (layers.size >= 1) {
             val out = ArrayList<Pair<CellInfo, Pair<Int?, Int?>>>()
             for (b in layers) {
-                out.addAll(parseCellBlocks(b.html(), noGuess))
+                out.addAll(parseCellBlocks(b.html(), allowFallback))
             }
             if (out.isNotEmpty()) return mergeLayerGroups(out)
         }
         // 都没有（旧版页面）：整个 td 一起解析
-        return mergeLayerGroups(parseCellBlocks(el.html(), noGuess))
+        return mergeLayerGroups(parseCellBlocks(el.html(), allowFallback))
     }
 
     /**
@@ -659,13 +668,10 @@ object JwxtParser {
     }
 
     private fun parsePeriodList(text: String): List<Int>? {
-        var seg: String? = null
-        var m = Regex("([0-9][0-9\\-~,，\\s]*)\\s*小\\s*节").find(text)
-        if (m == null) m = Regex("(\\d{1,2}(?:\\s*[-~—–]\\s*\\d{1,2}){1,3})\\s*[大小]?节").find(text)
-        if (m != null) seg = m.groupValues[1] else return null
+        val match = RE_PERIOD_SMALL.find(text) ?: RE_PERIOD_RANGE.find(text) ?: return null
+        val seg = match.groupValues[1]
         val out = sortedSetOf<Int>()
-        val re = Regex("(\\d+)\\s*[-~—–]\\s*(\\d+)|(\\d+)")
-        for (mm in re.findAll(seg)) {
+        for (mm in RE_NUM_RANGE.findAll(seg)) {
             val g = mm.groupValues
             if (g[1].isNotEmpty()) {
                 var a = g[1].toInt(); var b = g[2].toInt()

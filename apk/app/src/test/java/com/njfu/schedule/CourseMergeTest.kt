@@ -236,4 +236,21 @@ class CourseMergeTest {
         assertEquals("1.0", m["体育"])
         assertTrue("没有的课名不能编造", "物理" !in m)
     }
+
+    @Test
+    fun incompleteCaptureDoesNotHideTheTeacherInTheCompleteCapture() {
+        val incomplete = Course("a", "高数", "", "101", 1, 1, 2, listOf(13))
+        val complete = incomplete.copy(id = "b", teacher = "张三")
+        val otherWeek = incomplete.copy(id = "c", weeks = listOf(14))
+        val merged = unionRoundResults(listOf(
+            ParseResult("2026-2027-1", listOf(incomplete, otherWeek)),
+            ParseResult("2026-2027-1", listOf(complete))
+        ))
+
+        assertEquals(2, merged.courses.size)
+        assertEquals("张三", merged.courses.single { it.weeks == listOf(13) }.teacher)
+        assertEquals("", merged.courses.single { it.weeks == listOf(14) }.teacher)
+        val adjacent = complete.copy(id = "d", teacher = "李四", startPeriod = 3, endPeriod = 4)
+        assertEquals(listOf(complete, adjacent), mergeSameNameVertical(listOf(complete, adjacent)))
+    }
 }

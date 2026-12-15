@@ -2,394 +2,411 @@ package com.njfu.schedule
 
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
-import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.ui.graphics.toArgb
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnPreDraw
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONTokener
+import kotlin.coroutines.resume
 
-/**
- * 内置简易浏览器：右上角固定一个「抓取课表」按钮。
- * 支持自动填账号登录；抓到页面后交给 JwxtParser 解析并保存，返回主界面。
- * 界面配色跟随主界面的主题设置（色系/深色/反色）。
- */
+/** 导入教务课表。课表一经保存即可返回，学分抓取失败时仍保留已导入的课程。 */
 class ImportActivity : ComponentActivity() {
-
-    private lateinit var webView: WebView
-    private lateinit var status: TextView
     private lateinit var th: AppColors
+    private lateinit var status: TextView
+    private lateinit var grabButton: Button
+    private lateinit var browserHost: FrameLayout
+    private var browser: WebView? = null
+    private var popup: WebView? = null
+    private var importJob: Job? = null
+    private var savedCourses = false
 
-    // 入口走教务门户（带课表预览 iframe）：2026-11 选课期起直接访问 xskb_list.do 会被
-    // 教务拦截（返回通知 JSON/错误码），必须经门户进入。GRAB_JS 会遍历 iframe 抓到课表。
-    private val DEFAULT_URL = "https://jwxt.njfu.edu.cn/jsxsd/framework/xsMainV.jsp"
+    private val creditRounds = RoundCollector<Map<String, String>>()
+    private val creditsDone = CompletableDeferred<Unit>()
+    @Volatile private var readCredits = false
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         Repository.init(this)
         th = currentAppColors(this)
 
-        window.statusBarColor = th.surface.toArgb()
-        WindowCompat.getInsetsController(window, window.decorView)
-            .isAppearanceLightStatusBars = !th.dark
-
-        val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
-
-        // ---- 快路径：有保存的账号密码、课表无手动修改/删除时，纯 HTTP 抓取（2~3 秒）----
-        // 有手动修改或删除过的课时走 WebView 路径（需要"保留修改/恢复删除"交互确认）
-        if (Repository.hasCredentials() && Repository.editedCourses().isEmpty() &&
-            Repository.deletedKeys().isEmpty()) {
-            status = TextView(this).apply {
-                setPadding(dp(16), dp(10), dp(16), dp(10))
-                background = GradientDrawable().apply {
-                    setColor(th.surface.copy(alpha = 0.96f).toArgb())
-                    cornerRadius = dp(18).toFloat()
-                }
-                textSize = 12.5f
-                setTextColor(th.textPrimary.toArgb())
-                text = "正在高速抓取课表…"
-            }
-            val root = FrameLayout(this).apply { setBackgroundColor(th.bg.toArgb()) }
-            root.addView(status, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT
-            ).apply { gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL; setMargins(dp(14), 0, dp(14), dp(18)) })
-            setContentView(root)
-
-            Thread {
-                try {
-                    val t0 = System.currentTimeMillis()
-                    val result = HttpGrabber.grab(
-                        Repository.user, Repository.pass, Repository.loadSchedule().term,
-                        Repository.httpCookies
-                    ) { s -> runOnUiThread { status.text = s } }
-                    val parsed = JwxtParser.parseHtml(result.tableHtml)
-                    if (parsed == null || parsed.courses.isEmpty()) throw Exception("解析为空")
-                    Repository.httpCookies = HttpGrabber.cookieSnapshot()
-                    Repository.replaceCourses(parsed.courses, parsed.term, keepEdited = false)
-                    result.creditHtml?.let { creditHtml ->
-                        try {
-                            val credits = JwxtParser.parseCredits(creditHtml)
-                            if (credits.isNotEmpty()) {
-                                val merged = Repository.mergeCreditsRounds(listOf(credits))
-                                Repository.applyCredits(merged)
-                            }
-                        } catch (_: Exception) {}
-                    }
-                    val secs = String.format(java.util.Locale.ROOT, "%.1f", (System.currentTimeMillis() - t0) / 1000.0)
-                    runOnUiThread {
-                        status.text = "导入成功：${parsed.courses.size} 门课（${secs}s）"
-                        setResult(RESULT_OK)
-                        window.decorView.postDelayed({ finish() }, 1200)
-                    }
-                } catch (e: Exception) {
-                    runOnUiThread { initBrowser() }   // HTTP 失败 → WebView 手动路径
-                }
-            }.start()
+        if (savedInstanceState?.getBoolean("savedCourses") == true) {
+            setResult(RESULT_OK)
+            finish()
             return
         }
 
-        initBrowser()
+        val root = createImportView()
+        setContentView(root)
+        WindowCompat.getInsetsController(window, root).apply {
+            isAppearanceLightStatusBars = !th.dark
+            isAppearanceLightNavigationBars = !th.dark
+        }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val page = browser
+                if (!savedCourses && importJob?.isActive != true && page?.canGoBack() == true) {
+                    page.goBack()
+                } else {
+                    closeImport()
+                }
+            }
+        })
+
+        // 先画出标题和状态，再初始化 WebView，避免在窗口首帧内加载浏览器。
+        root.doOnPreDraw {
+            root.post {
+                if (isFinishing || isDestroyed) return@post
+                importJob = lifecycleScope.launch {
+                    if (!tryAutomaticImport()) openBrowser(savedInstanceState?.getBundle("browser"))
+                }
+            }
+        }
     }
 
-    /** WebView 手动路径（HTTP 不可用/需要交互确认时的兜底） */
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun createImportView(): LinearLayout {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(th.surface.toArgb())
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard.bottom))
+            insets
+        }
+
+        val toolbar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(4), dp(10), dp(4))
+        }
+        val back = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+            contentDescription = "返回"
+            text = "‹"
+            textSize = 26f
+            setTextColor(th.textPrimary.toArgb())
+            minWidth = dp(48)
+            minimumWidth = dp(48)
+            setOnClickListener { closeImport() }
+        }
+        toolbar.addView(back, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val title = TextView(this).apply {
+            text = "导入课表"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(th.textPrimary.toArgb())
+        }
+        toolbar.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        grabButton = Button(this).apply {
+            text = "抓取课表"
+            textSize = 13f
+            setTextColor(th.onAccent.toArgb())
+            backgroundTintList = null
+            background = GradientDrawable().apply {
+                setColor(th.accent.toArgb())
+                cornerRadius = dp(16).toFloat()
+            }
+            setPadding(dp(14), 0, dp(14), 0)
+            stateListAnimator = null
+            isEnabled = false
+            alpha = 0.55f
+            setOnClickListener { startManualImport() }
+        }
+        toolbar.addView(grabButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
+        root.addView(toolbar)
+
+        browserHost = FrameLayout(this).apply { setBackgroundColor(th.bg.toArgb()) }
+        root.addView(browserHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        status = TextView(this).apply {
+            text = "正在打开教务系统…"
+            textSize = 12f
+            setTextColor(th.textSecondary.toArgb())
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        root.addView(status, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        return root
+    }
+
+    private suspend fun tryAutomaticImport(): Boolean {
+        if (!Repository.hasCredentials() || Repository.editedCourses().isNotEmpty() ||
+            Repository.deletedKeys().isNotEmpty()) return false
+
+        val update = withContext(Dispatchers.IO) {
+            try {
+                val response = HttpGrabber.grab(
+                    Repository.user, Repository.pass, Repository.loadSchedule().term, Repository.httpCookies
+                ) { message -> runOnUiThread { if (!isFinishing && !isDestroyed) status.text = message } }
+                val parsed = JwxtParser.parseHtml(response.tableHtml)?.takeIf { it.courses.isNotEmpty() }
+                    ?: return@withContext null
+                val credits = response.creditHtml?.let {
+                    runCatching { JwxtParser.parseCredits(it) }.getOrDefault(emptyMap())
+                }.orEmpty()
+                Triple(parsed, credits, response.cookies)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        } ?: return false
+
+        val (parsed, credits, cookies) = update
+        Repository.httpCookies = cookies
+        saveCourses(parsed, keepEdited = false)
+        finishImport(parsed.courses.size, Repository.applyCredits(credits))
+        return true
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
-    private var browserInited = false
-
-    private fun initBrowser() {
-        if (browserInited) return   // 已初始化（避免重复调用）
-        browserInited = true
-        val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
-
-        val root = FrameLayout(this)
-        root.setBackgroundColor(th.bg.toArgb())
-
-        webView = WebView(this).apply {
+    private fun openBrowser(previousState: Bundle?) {
+        val page = WebView(this).apply {
+            setBackgroundColor(th.bg.toArgb())
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
-            // 拖动/缩放更顺滑：支持双指缩放（不显示丑陋的缩放按钮）、去掉边缘回弹光晕、不抢初始焦点
             settings.setSupportZoom(true)
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
             settings.setNeedInitialFocus(false)
-            overScrollMode = View.OVER_SCROLL_NEVER
-            isScrollbarFadingEnabled = true
-            // 桌面 UA：统一认证/教务给手机 UA 返回另一套模板，自动登录只适配桌面版
             settings.userAgentString = MainActivity.DESKTOP_UA
-            // 教务门户菜单（培养管理 → 学期理论课表等）用 window.open 新窗口打开，
-            // 不开多窗口支持时点击菜单毫无反应、到不了课表页。这里把新窗口的地址
-            // 原地加载进同一个 WebView，行为等同真浏览器。
             settings.setSupportMultipleWindows(true)
-            addJavascriptInterface(GrabInterface(), "AndroidGrab")
-            webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    CookieManager.getInstance().flush() // 持久化登录会话，供下次自动更新
-                    status.text = when {
-                        url?.contains("xskb_list") == true ->
-                            "已加载课表页，点右上角「抓取课表」即可导入。"
-                        url?.contains("xsMainV") == true ->
-                            "已进入教务门户，点右上角「抓取课表」即可导入。"
-                        else ->
-                            "若在登录页请完成登录，进入「学期理论课表」后点右上角抓取。"
-                    }
-                    // 自动填账号登录：验证码检查是异步的，分批多试几次
-                    for (d in longArrayOf(300, 3000, 8000)) {
-                        webView.postDelayed({ tryAutoLogin() }, d)
+        }
+        browser = page
+        page.addJavascriptInterface(CreditBridge(), "AndroidGrab")
+        page.webViewClient = object : WebViewClient() {
+            private var failed = false
+
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                failed = false
+                setGrabEnabled(false)
+                if (importJob?.isActive != true) status.text = "正在加载教务页面…"
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (browser !== view || isFinishing || failed || importJob?.isActive == true) return
+                setGrabEnabled(true)
+                val cookies = CookieManager.getInstance()
+                lifecycleScope.launch(Dispatchers.IO) { cookies.flush() }
+                status.text = "登录后打开「学期理论课表」，再点「抓取课表」。"
+                if (Repository.hasCredentials()) {
+                    for (delayMillis in longArrayOf(300, 3000, 8000)) {
+                        page.postDelayed({ if (page.url == url) tryAutoLogin(page) }, delayMillis)
                     }
                 }
             }
-            webChromeClient = object : android.webkit.WebChromeClient() {
-                // window.open 的目标（门户菜单"学期理论课表"等）在同一个 WebView 里打开
-                override fun onCreateWindow(
-                    view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message
-                ): Boolean {
-                    val temp = WebView(view!!.context).apply {
-                        settings.javaScriptEnabled = true
-                        settings.userAgentString = MainActivity.DESKTOP_UA
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(v: WebView, url: String): Boolean {
-                                webView.loadUrl(url)
-                                return true
+
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (!request.isForMainFrame || browser !== view) return
+                failed = true
+                status.text = "教务页面加载失败，请返回后重试。"
+            }
+        }
+        page.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
+                popup?.destroy()
+                popup = WebView(view.context).apply {
+                    settings.userAgentString = MainActivity.DESKTOP_UA
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                            page.loadUrl(request.url.toString())
+                            page.post {
+                                if (popup === view) {
+                                    popup = null
+                                    view.destroy()
+                                }
                             }
+                            return true
                         }
                     }
-                    (resultMsg.obj as WebView.WebViewTransport).webView = temp
-                    resultMsg.sendToTarget()
-                    return true
                 }
+                (resultMsg.obj as WebView.WebViewTransport).webView = popup
+                resultMsg.sendToTarget()
+                return true
             }
         }
-
-        // 右上角圆角胶囊抓取按钮
-        val grabBtn = Button(this).apply {
-            text = "⬇ 抓取课表"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(th.onAccent.toArgb())
-            background = GradientDrawable().apply {
-                setColor(th.accent.toArgb())
-                cornerRadius = dp(24).toFloat()
-            }
-            setPadding(dp(18), dp(10), dp(18), dp(10))
-            stateListAnimator = null
-            setOnClickListener { doGrab() }
-        }
-        val btnLp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT
-        ).apply { gravity = Gravity.TOP or Gravity.END; setMargins(0, dp(30), dp(14), 0) }
-
-        // 底部圆角状态条
-        status = TextView(this).apply {
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-            background = GradientDrawable().apply {
-                setColor(th.surface.copy(alpha = 0.96f).toArgb())
-                cornerRadius = dp(18).toFloat()
-            }
-            textSize = 12f
-            setTextColor(th.textPrimary.toArgb())
-            text = "正在打开教务系统…"
-        }
-        val statusLp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            setMargins(dp(14), 0, dp(14), dp(18))
-        }
-
-        root.addView(webView, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        root.addView(status, statusLp)
-        root.addView(grabBtn, btnLp)
-        setContentView(root)
-
-        webView.loadUrl(Repository.jwUrl.ifEmpty { DEFAULT_URL })
-
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (webView.canGoBack()) webView.goBack() else finish()
-            }
-        })
+        browserHost.addView(page, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        if (previousState == null || page.restoreState(previousState) == null) page.loadUrl(importUrl())
     }
 
-    /**
-     * 导入前的确认弹窗（保留修改 / 恢复删除共用）。
-     * keepOnPositive=true：positive 按钮 = 保留用户数据（keepEdited=true）；
-     * keepOnPositive=false（如"恢复导入"）：positive = 按教务重置（keepEdited=false）。
-     * 弹窗失败（极罕见）兜底走 negative 语义之外的安全路径：无编辑时直接导入。
-     */
-    private fun askKeep(
-        title: String, message: String, positive: String, negative: String,
-        keepOnPositive: Boolean, res: ParseResult
-    ) {
-        try {
-            AlertDialog.Builder(this)
-                .setTitle(title)
-                .setMessage(message)
-                .setCancelable(false)
-                .setPositiveButton(positive) { _, _ -> applyAndFetchCredits(res, keepOnPositive) }
-                .setNegativeButton(negative) { _, _ -> applyAndFetchCredits(res, !keepOnPositive) }
-                .show()
-        } catch (e: Exception) {
-            applyAndFetchCredits(res, keepOnPositive)
+    private fun tryAutoLogin(page: WebView) {
+        if (browser !== page || isFinishing || importJob?.isActive == true || !Repository.hasCredentials()) return
+        page.evaluateJavascript(autoLoginJs(Repository.user, Repository.pass)) { result ->
+            if (browser !== page || result?.contains("submitted") != true) return@evaluateJavascript
+            status.text = "已尝试自动登录。遇到验证码时请手动完成登录。"
+            page.postDelayed({
+                if (browser === page && !isFinishing && importJob?.isActive != true) page.loadUrl(importUrl())
+            }, 1500)
         }
     }
 
-    /** 课表入库（keepEdited=是否保留手动修改与删除），随后爬学分 */
-    private fun applyAndFetchCredits(res: ParseResult, keepEdited: Boolean) {
-        Repository.replaceCourses(res.courses, res.term, keepEdited = keepEdited)
-        grabbingCredits = true
-        status.text = "已导入 $lastAdded 门课，正在爬学分…"
-        val js = loadKbJs(res.term.ifEmpty { Repository.loadSchedule().term })
-        // 脚本内部会自己取 GUID 并连抓三轮（0/400/800ms），这里 evaluate 一次即可
-        try { webView.evaluateJavascript(js, null) } catch (_: Exception) {}
+    private fun setGrabEnabled(enabled: Boolean) {
+        grabButton.isEnabled = enabled
+        grabButton.alpha = if (enabled) 1f else 0.55f
     }
 
-    private fun tryAutoLogin() {
-        val u = Repository.user
-        val p = Repository.pass
-        if (u.isEmpty() || p.isEmpty() || !Repository.savedPass) return
-        webView.evaluateJavascript(autoLoginJs(u, p)) { r ->
-            if (r.contains("submitted")) {
-                status.text = "已自动填写账号并尝试登录。若页面有验证码或登录失败，请手动完成登录后点右上角抓取。"
-                // 登录提交后主动跳课表页：CAS 默认落点可能是个人中心门户（那里抓不到标准课表格）
-                webView.postDelayed({
-                    try { webView.loadUrl(Repository.jwUrl.ifEmpty { DEFAULT_URL }) } catch (_: Exception) {}
-                }, 1500)
-            }
-        }
-    }
-
-    private fun doGrab() {
+    private fun startManualImport() {
+        val page = browser ?: return
+        if (importJob?.isActive == true) return
+        setGrabEnabled(false)
         status.text = "正在抓取课表…"
-        tableRounds.reset()
-        creditRounds.reset()
-        grabbingCredits = false
-        importFinished = false
-        lastAdded = 0
-        // 抓 3 轮：每轮对同一页面重新爬取（查缺补漏，某轮漏的课由其它轮补上），最后合并去重入库。
-        // 页面此刻已加载完，三轮紧挨着跑即可（JS 单线程天然串行，总耗时约 0.5s）
-        for (d in longArrayOf(0, 250, 500)) {
-            webView.postDelayed({
-                try { webView.evaluateJavascript(MainActivity.GRAB_JS, null) } catch (_: Exception) {}
-            }, d)
+        importJob = lifecycleScope.launch {
+            try {
+                val parsed = captureSchedule(page)
+                if (parsed == null) {
+                    status.text = "未识别到课表。请打开「学期理论课表」并选好学期后再试。"
+                    return@launch
+                }
+                val keepEdited = confirmImport(parsed) ?: return@launch
+                saveCourses(parsed, keepEdited)
+                status.text = "课表已保存，正在读取学分…"
+                val term = parsed.term.ifEmpty { Repository.loadSchedule().term }
+                readCredits = true
+                if (runCatching { page.evaluateJavascript(loadKbJs(term), null) }.isSuccess) {
+                    withTimeoutOrNull(20_000L) { creditsDone.await() }
+                }
+                val credits = withContext(Dispatchers.Default) { mergeCreditRounds(creditRounds.all) }
+                finishImport(parsed.courses.size, Repository.applyCredits(credits))
+            } finally {
+                readCredits = false
+                if (!savedCourses && !isFinishing && !isDestroyed) setGrabEnabled(true)
+            }
         }
-        // 兜底：30 秒没走完流程就收尾（不影响已保存课表）
-        webView.postDelayed({ finishImport(0) }, 30000)
     }
 
-    /** 学分导入收尾（三轮齐了或超时兜底） */
-    private fun finishImport(creditsApplied: Int) {
-        if (importFinished || isFinishing) return
-        importFinished = true
-        val msg = if (creditsApplied > 0)
-            "导入成功：新增 $lastAdded 门课 · 爬到学分 $creditsApplied 门"
-        else
-            "导入成功：新增 $lastAdded 门课 · 学分未爬到（下次打开会自动补）"
-        status.text = msg
-        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    private suspend fun captureSchedule(page: WebView): ParseResult? {
+        val rounds = mutableListOf<ParseResult>()
+        withTimeoutOrNull(7_000L) {
+            repeat(3) { round ->
+                if (round > 0) delay(250)
+                val json = suspendCancellableCoroutine<String?> { callback ->
+                    page.evaluateJavascript(MainActivity.COURSE_HTML_JS) { result ->
+                        if (callback.isActive) callback.resume(result)
+                    }
+                }
+                withContext(Dispatchers.Default) {
+                    runCatching {
+                        val html = json?.let { JSONTokener(it).nextValue() as? String }
+                        html?.let(JwxtParser::parseHtml)?.takeIf { it.courses.isNotEmpty() }
+                    }.getOrNull()
+                }?.let { rounds.add(it) }
+            }
+        }
+        return if (rounds.isEmpty()) null else withContext(Dispatchers.Default) { unionRoundResults(rounds) }
+    }
+
+    private suspend fun confirmImport(parsed: ParseResult): Boolean? {
+        val edited = Repository.editedCourses().isNotEmpty()
+        val deleted = Repository.tombstonedCoursesIn(parsed.courses)
+        if (!edited && deleted.isEmpty()) return false
+        val keepLabel = if (deleted.isEmpty()) "保留修改" else if (edited) "保留我的" else "保留删除"
+        val replaceLabel = if (edited) "用教务的" else "恢复导入"
+        val description = if (edited && deleted.isNotEmpty()) "你手动修改过课表，也删除过 ${deleted.joinToString("、")}。"
+            else if (edited) "你手动修改过课表。"
+            else "教务课表里仍有你删除过的课程：${deleted.joinToString("、")}。"
+        return suspendCancellableCoroutine { callback ->
+            val alertTheme = if (th.dark) android.R.style.Theme_Material_Dialog_Alert
+                else android.R.style.Theme_Material_Light_Dialog_Alert
+            val dialog = AlertDialog.Builder(this, alertTheme)
+                .setTitle("本次导入如何处理本机修改？")
+                .setMessage(description)
+                .setPositiveButton(keepLabel) { _, _ -> callback.resume(true) }
+                .setNegativeButton(replaceLabel) { _, _ -> callback.resume(false) }
+                .create()
+            dialog.setOnDismissListener {
+                if (callback.isActive) {
+                    status.text = "已取消导入。"
+                    callback.resume(null)
+                }
+            }
+            callback.invokeOnCancellation { runOnUiThread { dialog.dismiss() } }
+            dialog.show()
+        }
+    }
+
+    private fun saveCourses(result: ParseResult, keepEdited: Boolean) {
+        Repository.replaceCourses(result.courses, result.term, keepEdited)
+        savedCourses = true
         setResult(RESULT_OK)
-        // 稍作停留让用户看到结果
-        webView.postDelayed({ finish() }, 1500)
     }
 
-    // 每轮收 (签名, 解析结果)：签名三轮一致才采纳；学分每轮收 课名→学分 映射
-    private val tableRounds = RoundCollector<Pair<String, ParseResult>>()
-    private val creditRounds = RoundCollector<Map<String, String>>()
-    private var grabbingCredits = false
-    private var importFinished = false
-    private var lastAdded = 0
+    private fun finishImport(courses: Int, credits: Int) {
+        val text = if (credits > 0) "已导入 $courses 条课程记录，更新 $credits 条学分"
+            else "已导入 $courses 条课程记录"
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+        finish()
+    }
 
-    inner class GrabInterface {
-        @JavascriptInterface
-        fun receive(html: String) {
-            val result = try {
-                JwxtParser.parseHtml(html)
-            } catch (e: Exception) {
-                null
-            }
-            runOnUiThread {
-                if (importFinished) return@runOnUiThread
-                if (result == null || result.courses.isEmpty()) {
-                    status.text = "没解析到课表。请先进「学期理论课表」选好学期，再抓取。"
-                    Toast.makeText(this@ImportActivity, "未识别到课表", Toast.LENGTH_SHORT).show()
-                    return@runOnUiThread
-                }
-                val done = tableRounds.offer(tableSignature(result) to result)
-                when {
-                    !done -> {
-                        status.text = "正在抓取课表…"
-                    }
-                    else -> {
-                        // 三轮各查缺补漏后合并（一轮没抓全的课由其它轮补上），再走导入确认
-                        val res = unionRoundResults(tableRounds.all.map { it.second })
-                        lastAdded = res.courses.size
-                        val edited = Repository.editedCourses().isNotEmpty()
-                        val deletedNames = Repository.tombstonedCoursesIn(res.courses)
-                        when {
-                            edited && deletedNames.isNotEmpty() -> askKeep(
-                                "保留修改和删除？",
-                                "你手动修改过课表，之前还删除过：${deletedNames.joinToString("、")}。" +
-                                    "教务课表里它们又出现了。\n\n保留 = 你的修改和删除都算数；用教务的 = 全部按教务数据重置。",
-                                "保留我的", "用教务的",
-                                keepOnPositive = true, res = res
-                            )
-                            edited -> askKeep(
-                                "保留手动修改？",
-                                "你手动修改过课表。本次导入要保留这些修改吗？",
-                                "保留修改", "用教务的",
-                                keepOnPositive = true, res = res
-                            )
-                            deletedNames.isNotEmpty() -> askKeep(
-                                "恢复删除的课？",
-                                "你之前删除过：${deletedNames.joinToString("、")}，教务课表里它们又出现了。\n\n恢复导入 = 删掉的课导回来；保留删除 = 继续不显示。",
-                                "恢复导入", "保留删除",
-                                keepOnPositive = false, res = res
-                            )
-                            else -> applyAndFetchCredits(res, false)
-                        }
-                    }
-                }
-            }
-        }
-
-        /** 收到一轮个人中心课表 HTML（悬停浮层带学分） */
+    private inner class CreditBridge {
         @JavascriptInterface
         fun receiveKb(html: String) {
-            if (!grabbingCredits || html.isEmpty() || importFinished) return
-            val map = try {
-                JwxtParser.parseCredits(html)
-            } catch (e: Exception) {
-                emptyMap<String, String>()
-            }
-            val done = creditRounds.offer(map)
-            runOnUiThread {
-                if (isFinishing) return@runOnUiThread
-                if (done) {
-                    // 多轮查缺补漏合并后写入
-                    val merged = Repository.mergeCreditsRounds(creditRounds.all)
-                    finishImport(Repository.applyCredits(merged))
-                } else {
-                    status.text = "正在爬学分…"
-                }
-            }
+            if (!readCredits) return
+            val credits = if (html.isBlank()) emptyMap() else
+                runCatching { JwxtParser.parseCredits(html) }.getOrDefault(emptyMap())
+            if (creditRounds.offer(credits)) creditsDone.complete(Unit)
         }
+    }
+
+    private fun importUrl(): String =
+        Repository.jwUrl.ifBlank { "https://jwxt.njfu.edu.cn/jsxsd/framework/xsMainV.jsp" }
+
+    private fun closeImport() {
+        importJob?.cancel()
+        finish()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("savedCourses", savedCourses)
+        browser?.let { page -> outState.putBundle("browser", Bundle().also { page.saveState(it) }) }
     }
 
     override fun onDestroy() {
-        webView.destroy()
+        importJob?.cancel()
+        popup?.destroy()
+        popup = null
+        browser?.let { page ->
+            browser = null
+            page.removeJavascriptInterface("AndroidGrab")
+            page.stopLoading()
+            browserHost.removeView(page)
+            page.destroy()
+        }
         super.onDestroy()
     }
 }

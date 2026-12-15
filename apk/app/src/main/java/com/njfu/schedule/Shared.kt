@@ -3,7 +3,7 @@ package com.njfu.schedule
 import java.time.format.DateTimeFormatter
 
 /**
- * 各 Activity / 小组件共用的纯工具：JS 转义、课表签名、星期名、周次格式化。
+ * 各 Activity / 小组件共用的纯工具：JS 转义、星期名、周次格式化。
  * 原先这些在两个 Activity 里各写了一份，容易改一处漏一处，统一到这里。
  */
 
@@ -14,14 +14,6 @@ val DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
 fun jsStr(s: String): String = s
     .replace("\\", "\\\\").replace("'", "\\'")
     .replace("\n", "\\n").replace("\r", "")
-
-/** 课表规范化签名：三轮结果签名一致才算没抓错 */
-fun tableSignature(r: ParseResult): String = buildString {
-    append(r.term)
-    r.courses.sortedWith(compareBy({ it.day }, { it.startPeriod }, { it.name })).forEach {
-        append("|${it.name}#${it.day}#${it.startPeriod}#${it.endPeriod}#${it.teacher}#${it.location}#${it.weeks.joinToString(",")}")
-    }
-}
 
 // 星期名表（下标 1..7 = 周一..周日，下标 0 占位）
 private val DAY_FULL = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -124,7 +116,7 @@ fun autoLoginJs(user: String, pass: String): String =
             "}catch(e){return 'err';}})();"
 
 /**
- * 三轮抓取收集器：课表/学分抓 3 轮、一致才采纳（防抓错/抓一半）。
+ * 收集多轮课表或学分数据，调用方取有效结果合并。
  * 收满 count 轮时 offer 返回 true；线程安全（回调跑在 WebView 的 JavaBridge 后台线程）。
  */
 class RoundCollector<T>(private val count: Int = 3) {
@@ -134,9 +126,7 @@ class RoundCollector<T>(private val count: Int = 3) {
         items.add(item)
         return items.size == count
     }
-    @Synchronized fun reset() = items.clear()
     @get:Synchronized val all: List<T> get() = items.toList()
-    @get:Synchronized val size: Int get() = items.size
 }
 
 /**
@@ -154,6 +144,7 @@ fun loadKbJs(term: String): String {
     return """(function(){
 function done(h){try{AndroidGrab.receiveKb(h||'')}catch(e){}}
 function fetchKb(g){
+ try{
  var x=new XMLHttpRequest();
  var term='$t';
  var q='rq=all&sjmsValue='+g+(term?('&xnxqid='+encodeURIComponent(term)):'')+'&xswk=false';
@@ -162,8 +153,10 @@ function fetchKb(g){
  x.onload=function(){done(x.responseText||'')};
  x.onerror=function(){done('')};x.ontimeout=function(){done('')};
  x.send();
+ }catch(e){done('')}
 }
 function guid(cb){
+ try{
  var x=new XMLHttpRequest();
  x.open('GET','/jsxsd/framework/xsMainV_new.htmlx?t1=1',true);
  x.timeout=8000;
@@ -176,9 +169,10 @@ function guid(cb){
  };
  x.onerror=function(){cb('')};x.ontimeout=function(){cb('')};
  x.send();
+ }catch(e){cb('')}
 }
 guid(function(g){
- if(!g){done('');return;}
+ if(!g){for(var i=0;i<3;i++)done('');return;}
  fetchKb(g);
  setTimeout(function(){fetchKb(g)},400);
  setTimeout(function(){fetchKb(g)},800);

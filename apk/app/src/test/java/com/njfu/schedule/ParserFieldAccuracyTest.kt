@@ -122,4 +122,22 @@ class ParserFieldAccuracyTest {
         assertEquals("没老师就留空（不编造）", "", empty.teacher)
         assertEquals("没教室就留空（不编造）", "", empty.location)
     }
+
+    @Test
+    fun portalKeepsTeachersFromTheCompletePopup() {
+        val html = """
+            <table><tr><th>节次</th><th>星期一</th><th>星期二</th><th>星期三</th><th>星期四</th><th>星期五</th></tr>
+            <tr><td>1</td><td>
+              <span class="box"><p>电路实验</p><span class="text">01~02小节 第13周</span></span>
+              <div class="item-box"><p>电路实验</p><span>01~02小节</span><span>第13周</span><span>教五楼 50320</span></div>
+              <div class="item-box"><p>电路实验</p><span>01~02小节</span><span>第13周</span><span>教五楼 50320</span>
+                <span>任课教师：王老师</span><span>教师：李老师</span></div>
+            </td><td></td><td></td><td></td><td></td></tr></table>
+        """.trimIndent()
+
+        val course = requireNotNull(JwxtParser.parseHtml(html)).courses.single()
+        assertEquals("电路实验", course.name)
+        assertEquals("王老师,李老师", course.teacher)
+        assertEquals(listOf(13), course.weeks)
+    }
 }

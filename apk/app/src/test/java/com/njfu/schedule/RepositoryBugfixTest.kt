@@ -37,6 +37,16 @@ class RepositoryBugfixTest {
         Repository.forgetDeletedKeys(Repository.deletedKeys())
     }
 
+    @Test
+    fun partialRefreshPreservesKnownTeacherOnlyForTheSameMeetingAndTerm() {
+        val partial = math.copy(id = "new", teacher = "")
+        Repository.replaceCourses(listOf(partial), "2026-2027-1")
+        assertEquals(math.teacher, Repository.loadSchedule().courses.single().teacher)
+
+        Repository.replaceCourses(listOf(partial), "2026-2027-2")
+        assertEquals("", Repository.loadSchedule().courses.single().teacher)
+    }
+
     // ---- 1) 重抓换 id 后，编辑/删除/备忘录不能静默丢失 ----
 
     @Test

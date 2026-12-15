@@ -5,6 +5,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.Charset
+import org.jsoup.Jsoup
 
 /**
  * 纯 HTTP 抓取器：跳过 WebView 渲染，直接用 HTTP 协议完成
@@ -104,15 +105,13 @@ object HttpGrabber {
     /** 页面特征分类 */
     internal enum class PageKind { COURSE_TABLE, LOADKB_TABLE, CAS_LOGIN, ENTRY_CHOICE, NOTICE_JSON, EMPTY, OTHER }
 
-    private fun occurrences(s: String, needle: String): Int = s.split(needle).size - 1
-
     internal fun classify(body: String): PageKind {
         if (body.isEmpty()) return PageKind.EMPTY
         if (body.contains("id=\"passbutton\"") || body.contains("name=\"execution\"") ||
             body.contains("统一身份认证平台")) return PageKind.CAS_LOGIN
         if (body.contains("进入选课") && body.contains("进入首页")) return PageKind.ENTRY_CHOICE
-        if (occurrences(body, "kbcontent") > 3) return PageKind.COURSE_TABLE
-        if (occurrences(body, "item-box") > 3 && body.contains("星期")) return PageKind.LOADKB_TABLE
+        if (body.contains("kbcontent")) return PageKind.COURSE_TABLE
+        if (body.contains("item-box") && body.contains("星期")) return PageKind.LOADKB_TABLE
         if (body.contains("\"flag1\"")) return PageKind.NOTICE_JSON
         return PageKind.OTHER
     }
@@ -135,7 +134,7 @@ object HttpGrabber {
         var kind = classify(body)
         if (kind == PageKind.COURSE_TABLE) {
             onStatus("已登录，正在读取课表…")
-            return jar.finishStandard(body, onStatus)
+            jar.finishStandard(body, term, onStatus)?.let { return it }
         }
 
         // ---- 第 2 步：CAS 登录（SSO 或密码，动态判断）----
@@ -148,10 +147,7 @@ object HttpGrabber {
             if (user.isEmpty() || pass.isEmpty()) throw GrabException("需要登录")
             if (body.contains("请输入验证码") || body.contains("captchaError")) throw GrabException("需要验证码")
             val execution = Regex("name=\"execution\" value=\"([^\"]+)\"").find(body)?.groupValues?.get(1)
-                ?: run {
-                    android.util.Log.d("HttpGrabber", "CAS无execution, body前300: " + body.take(300) + " body后300: " + body.takeLast(300))
-                    throw GrabException("登录页解析失败")
-                }
+                ?: throw GrabException("登录页解析失败")
             val form = "username=${urlEnc(user)}&password=${urlEnc(sudyRsa(pass))}" +
                     "&encrypted=true&loginType=1&execution=${urlEnc(execution)}&_eventId=submit"
             body = jar.fetchPost("$CAS_URL?service=$service", form)
@@ -174,31 +170,37 @@ object HttpGrabber {
         kind = classify(body)
         if (kind == PageKind.COURSE_TABLE) {
             onStatus("正在读取课表…")
-            return jar.finishStandard(body, onStatus)
+            jar.finishStandard(body, term, onStatus)?.let { return it }
         }
         onStatus("正在从门户读取课表…")
         body = jar.fetchBody("$HOST/jsxsd/framework/xsMainV_new.htmlx?t1=1")
-        kind = classify(body)
-        if (kind == PageKind.LOADKB_TABLE) return Result(body, body, false, jar.snapshot())
-        // 最后一搏：独立 loadkb 页（需要 GUID）
-        val guid = Regex("data-value=\"([0-9A-Fa-f]{32})\"").find(body)?.groupValues?.get(1)
-        if (guid != null) {
-            val q = if (term.isEmpty()) "rq=all&sjmsValue=$guid&xswk=false"
-                    else "rq=all&sjmsValue=$guid&xnxqid=${urlEnc(term)}&xswk=false"
-            body = jar.fetchBody("$HOST/jsxsd/framework/mainV_index_loadkb.htmlx?$q")
-            if (classify(body) == PageKind.LOADKB_TABLE) return Result(body, body, false, jar.snapshot())
-        }
+        val fullPortal = jar.fullPortalTable(body, term)
+        val table = sequenceOf(fullPortal, body).filterNotNull()
+            .firstOrNull { JwxtParser.parseHtml(it)?.courses?.isNotEmpty() == true }
+        if (table != null) return Result(table, fullPortal ?: body, false, jar.snapshot())
         throw GrabException("教务系统未返回课表（可能处于选课期）")
     }
 
-    /** 标准课表页成功后，顺带抓学分页（xsMainV_new 含 item-box 学分） */
-    private fun CookieJar.finishStandard(tableHtml: String, onStatus: (String) -> Unit): Result {
-        onStatus("正在爬学分…")
-        val credit = try {
-            val h = fetchBody("$HOST/jsxsd/framework/xsMainV_new.htmlx?t1=1")
-            h.takeIf { occurrences(it, "item-box") > 3 }
-        } catch (e: Exception) { null }
+    private fun CookieJar.finishStandard(tableHtml: String, fallbackTerm: String, onStatus: (String) -> Unit): Result? {
+        val table = JwxtParser.parseHtml(tableHtml)?.takeIf { it.courses.isNotEmpty() } ?: return null
+        onStatus("正在核对教务课表和学分…")
+        val credit = runCatching {
+            val portal = fetchBody("$HOST/jsxsd/framework/xsMainV_new.htmlx?t1=1")
+            fullPortalTable(portal, table.term.ifBlank { fallbackTerm }) ?: portal.takeIf { it.contains("item-box") }
+        }.getOrNull()
         return Result(tableHtml, credit, true, snapshot())
+    }
+
+    private fun CookieJar.fullPortalTable(portal: String, term: String): String? {
+        val doc = Jsoup.parse(portal)
+        val mode = Regex("[0-9A-Fa-f]{32}")
+        val active = (doc.select(".layui-this[data-value]") + doc.select("[data-value]"))
+            .firstOrNull { it.attr("data-value").matches(mode) } ?: return null
+        val code = JwxtParser.termCode(term)
+        val query = "rq=all&sjmsValue=${active.attr("data-value")}&xswk=false" +
+            if (code.isEmpty()) "" else "&xnxqid=${urlEnc(code)}"
+        return runCatching { fetchBody("$HOST/jsxsd/framework/mainV_index_loadkb.htmlx?$query") }
+            .getOrNull()?.takeIf { it.contains("item-box") }
     }
 
     // ---------------------- HTTP 基础 ----------------------

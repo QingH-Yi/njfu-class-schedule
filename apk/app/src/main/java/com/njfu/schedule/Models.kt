@@ -34,7 +34,7 @@ data class Schedule(
 )
 
 /** 解析结果 */
-data class ParseResult(val term: String, val courses: List<Course>)
+data class ParseResult(val term: String, val courses: List<Course>, val unmappedCells: Set<String> = emptySet())
 
 /**
  * 情侣课表：从 TA 的情侣码解析出来的课表（只存本机）。

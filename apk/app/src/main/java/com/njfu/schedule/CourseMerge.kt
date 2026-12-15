@@ -72,11 +72,50 @@ fun courseKeyOf(c: Course): String = "${c.name}|${c.day}|${c.startPeriod}"
 fun unionRoundResults(results: List<ParseResult>): ParseResult {
     if (results.size == 1) return results[0]
     val term = results.firstOrNull { it.term.isNotEmpty() }?.term ?: ""
-    val deduped = results.filter { it.term.isEmpty() || it.term == term }.flatMap { it.courses }.distinctBy {
-        "${it.name}|${it.day}|${it.startPeriod}|${it.endPeriod}|" +
-                "${it.teacher}|${it.location}|${it.kind}|${it.weeks}"
+    val termCode = JwxtParser.termCode(term)
+    val matching = results.filter {
+        it.term.isEmpty() || it.term == term || (termCode.isNotEmpty() && JwxtParser.termCode(it.term) == termCode)
     }
-    return ParseResult(term, unionSameSlotCourses(deduped))
+    val bySlot = matching.flatMap { it.courses }
+        .groupBy { listOf(it.name, it.day, it.startPeriod, it.endPeriod, it.kind) }
+    val resolved = bySlot.values.flatMap { courses ->
+        courses.map { course ->
+            val sameSlot = courses.filter { other ->
+                sameCaptureRoom(course.location, other.location) &&
+                    (course.weeks.isEmpty() || other.weeks.isEmpty() || course.weeks == other.weeks)
+            }
+            val verifiedSlot = sameSlot.filter { candidate ->
+                course.location.isNotBlank() && candidate.location.isNotBlank() &&
+                    course.weeks.isNotEmpty() && course.weeks == candidate.weeks
+            }.takeIf { exact ->
+                exact.isNotEmpty() && exact.all { a -> exact.all { b -> sameCaptureRoom(a.location, b.location) } }
+            }.orEmpty()
+            val candidates = verifiedSlot.ifEmpty {
+                sameSlot.filter { course.teacher.isBlank() || it.teacher.isBlank() ||
+                    JwxtParser.teacherNames(course.teacher).any { name -> name in JwxtParser.teacherNames(it.teacher) } }
+            }
+            val teacherLists = candidates.map { JwxtParser.teacherNames(it.teacher) }.filter(List<String>::isNotEmpty)
+            val teacher = if (course.teacher.isBlank() && verifiedSlot.isEmpty()) {
+                teacherLists.maxByOrNull { it.size }?.takeIf { longest ->
+                    teacherLists.all { longest.containsAll(it) }
+                }.orEmpty()
+            } else {
+                teacherLists.flatten().distinct()
+            }
+            course.copy(
+                teacher = teacher.joinToString(","),
+                location = verifiedSlot.firstOrNull()?.location ?: course.location.ifBlank {
+                    candidates.map { it.location }.filter(String::isNotBlank).distinct().singleOrNull().orEmpty()
+                },
+                weeks = course.weeks.ifEmpty {
+                    candidates.map { it.weeks }.filter(List<Int>::isNotEmpty).distinct().singleOrNull().orEmpty()
+                },
+                credit = course.credit ?: candidates.mapNotNull { it.credit }.distinct().singleOrNull()
+            )
+        }
+    }
+    val unmapped = matching.map { it.unmappedCells }.reduce(Set<String>::intersect)
+    return ParseResult(term, unionSameSlotCourses(resolved), unmapped)
 }
 
 /**

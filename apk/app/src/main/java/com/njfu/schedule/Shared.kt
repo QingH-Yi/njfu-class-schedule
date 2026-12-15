@@ -140,7 +140,7 @@ class RoundCollector<T>(private val count: Int = 3) {
  * 回传次数仍是 3 次，RoundCollector 的三轮语义不变。
  */
 fun loadKbJs(term: String): String {
-    val t = term.replace("\\", "\\\\").replace("'", "\\'")
+    val t = JwxtParser.termCode(term)
     return """(function(){
 function done(h){try{AndroidGrab.receiveKb(h||'')}catch(e){}}
 function fetchKb(g){

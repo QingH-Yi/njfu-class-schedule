@@ -25,19 +25,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
@@ -47,10 +44,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PagerDefaults
-import androidx.compose.foundation.pager.PagerState
-import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -60,26 +53,19 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -87,22 +73,16 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.stateDescription
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.TextMeasurer
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -176,10 +156,13 @@ class MainActivity : ComponentActivity() {
                     ) { status -> Log.d(TAG, "HTTP抓取: $status") }
                     val parsed = JwxtParser.parseHtml(result.tableHtml)?.takeIf { it.courses.isNotEmpty() }
                         ?: return@withContext null
-                    val credits = result.creditHtml?.let {
-                        runCatching { JwxtParser.parseCredits(it) }.getOrDefault(emptyMap())
-                    }.orEmpty()
-                    Triple(parsed, credits, result.cookies)
+                    val capture = ScheduleCapture.verify(parsed, listOfNotNull(result.creditHtml))
+                    val archive = ScheduleArchive.save(this@MainActivity, capture)
+                    logCapture(capture, archive)
+                    if (capture.needsReview) return@withContext null
+                    capture to result.cookies
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.d(TAG, "HTTP抓取失败，回退 WebView: ${e.message}")
                     null
@@ -188,10 +171,9 @@ class MainActivity : ComponentActivity() {
             if (update == null) {
                 runBackgroundUpdateWebView()
             } else {
-                val (parsed, credits, cookies) = update
+                val (capture, cookies) = update
                 Repository.httpCookies = cookies
-                Repository.replaceCourses(parsed.courses, parsed.term, keepEdited = true)
-                Repository.applyCredits(credits)
+                Repository.replaceCourses(capture.rows.map { it.course }, capture.term, keepEdited = true)
                 refreshSignal.value++
             }
         }
@@ -252,7 +234,7 @@ class MainActivity : ComponentActivity() {
             // GRAB_JS 会遍历 iframe 抓到课表。
             wv.loadUrl(Repository.jwUrl.ifEmpty { "https://jwxt.njfu.edu.cn/jsxsd/framework/xsMainV.jsp" })
             // 兜底释放（只在抓取/爬学分卡死时才会等到这一刻；成功路径完成后会主动释放）
-            wv.postDelayed({ if (bgWebView === wv) destroyBgWebView() }, 25000L)
+            wv.postDelayed({ if (bgWebView === wv) destroyBgWebView() }, 35_000L)
         } catch (e: Exception) {
             // 忽略：仍是上次保存的课表
         }
@@ -298,8 +280,8 @@ class MainActivity : ComponentActivity() {
 
     inner class BgGrab {
         private val tableRounds = RoundCollector<ParseResult>()
-        private val creditRounds = RoundCollector<Map<String, String>>()
-        private var roundsStarted = false
+        private val creditRounds = RoundCollector<String>()
+        @Volatile private var pending: ParseResult? = null
 
         @JavascriptInterface
         fun receive(html: String) {
@@ -309,55 +291,49 @@ class MainActivity : ComponentActivity() {
             if (!done) return
             // 三轮各查缺补漏后合并入库（一轮没抓全的课由其它轮补上）
             val r = unionRoundResults(tableRounds.all)
+            pending = r
             runOnUiThread {
                 if (bgGrab !== this) return@runOnUiThread
-                Repository.replaceCourses(r.courses, r.term, keepEdited = true)
-                refreshSignal.value++
-                startCreditRounds(r.term.ifEmpty { Repository.loadSchedule().term })
+                bgWebView?.evaluateJavascript(loadKbJs(r.term.ifEmpty { Repository.loadSchedule().term }), null)
             }
         }
 
         /** 收到一轮个人中心课表 HTML（悬停浮层 div.item-box 里带「学分：X」） */
         @JavascriptInterface
         fun receiveKb(html: String) {
-            if (html.isEmpty()) return
-            val map = try {
-                JwxtParser.parseCredits(html)
-            } catch (e: Exception) {
-                emptyMap<String, String>()
-            }
-            if (!creditRounds.offer(map)) return
-            // 三轮完全一致的课名才采纳，防止爬错
-            val merged = Repository.mergeCreditsRounds(creditRounds.all)
+            val result = pending ?: return
+            if (!creditRounds.offer(html)) return
             runOnUiThread {
                 if (bgGrab !== this) return@runOnUiThread
-                Repository.applyCredits(merged)
-                refreshSignal.value++
                 destroyBgWebView()
+                bgJob = lifecycleScope.launch {
+                    val capture = withContext(Dispatchers.IO) {
+                        val capture = ScheduleCapture.verify(result, creditRounds.all)
+                        val archive = ScheduleArchive.save(this@MainActivity, capture)
+                        logCapture(capture, archive)
+                        capture
+                    }
+                    if (!capture.needsReview) {
+                        Repository.replaceCourses(capture.rows.map { it.course }, capture.term, keepEdited = true)
+                        refreshSignal.value++
+                    }
+                }
             }
-        }
-
-        /** 三轮学分抓取只启动一次（GRAB_JS 会多次回传课表） */
-        fun markRoundsStarted(): Boolean = synchronized(this) {
-            if (roundsStarted) false else { roundsStarted = true; true }
         }
     }
 
-    /** 课表抓到后连爬学分（个人中心课表接口），多轮查缺补漏合并后写库 */
-    private fun startCreditRounds(term: String) {
-        val wv = bgWebView ?: return
-        val grab = bgGrab ?: return
-        if (!grab.markRoundsStarted()) return
-        try { wv.evaluateJavascript(loadKbJs(term), null) } catch (_: Exception) {}
+    private fun logCapture(capture: ScheduleCapture, archive: ScheduleArchive.Status) {
+        Log.d(TAG, "课表校验：${capture.rows.size} 条，${capture.unmappedCells} 格未解析，" +
+            "未核实字段：${capture.fieldSummary.ifEmpty { "无" }}，本机归档：${archive.local}，服务器归档：${archive.remote}")
     }
 
     companion object {
         private const val TAG = "HttpGrabber"
         /** GitHub 用户名（改名后统一在这里改） */
         const val GITHUB_USER = "QingH-Yi"
-        /** 站点主页 */
-        const val SITE_URL = "https://qingh-yi.github.io/njfu-class-schedule/"
-        /** GitHub 仓库主页（教程/设置页展示，检查更新也指向这里） */
+        /** APK 下载网站 */
+        const val SITE_URL = "http://79.183.183.73/"
+        /** GitHub 源码仓库 */
         const val GITHUB_URL = "https://github.com/$GITHUB_USER/njfu-class-schedule"
         private const val RELEASE_API =
                 "https://api.github.com/repos/$GITHUB_USER/njfu-class-schedule/releases/latest"
@@ -397,7 +373,7 @@ class MainActivity : ComponentActivity() {
                 if (tag.isEmpty()) null
                 else Triple(
                     tag,
-                    json.optString("html_url").ifEmpty { GITHUB_URL },
+                    SITE_URL,
                     json.optString("body")
                 )
             } catch (e: Exception) {
@@ -578,7 +554,7 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                 actions = {
                     IconButton(onClick = { gridView = !gridView }) {
                         Icon(
-                            if (gridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.Apps,
+                            painterResource(if (gridView) R.drawable.ic_schedule_list else R.drawable.ic_schedule_grid),
                             contentDescription = "切换课表/列表视图"
                         )
                     }
@@ -591,20 +567,30 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                             } else {
                                 coupleOn = !coupleOn
                                 Repository.coupleView = coupleOn
-                                Toast.makeText(
-                                    context,
-                                    if (coupleOn) "已开启情侣课表" else "已关闭情侣课表",
-                                    Toast.LENGTH_SHORT
-                                ).show()
                             }
                         },
-                        modifier = Modifier.testTag("coupleButton")
+                        modifier = Modifier.testTag("coupleButton").semantics {
+                            stateDescription = when {
+                                couplePartner == null -> "未绑定"
+                                coupleActive -> "已开启"
+                                else -> "已关闭"
+                            }
+                        }
                     ) {
-                        Icon(
-                            if (coupleActive) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "情侣课表",
-                            tint = if (coupleActive) PARTNER_TINT else th.textSecondary
-                        )
+                        Box(
+                            Modifier.size(36.dp).background(
+                                if (coupleActive) PARTNER_TINT.copy(alpha = 0.16f) else Color.Transparent,
+                                CircleShape
+                            ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painterResource(R.drawable.ic_couple_heart_art),
+                                contentDescription = "情侣课表",
+                                modifier = Modifier.size(23.dp),
+                                tint = if (coupleActive) PARTNER_TINT else th.textSecondary
+                            )
+                        }
                     }
                     IconButton(onClick = { showSettings = true }, modifier = Modifier.testTag("settingsButton")) {
                         Icon(Icons.Default.Settings, "设置")
@@ -649,7 +635,7 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("❤️", fontSize = 12.sp)
+                    Box(Modifier.size(9.dp).background(PARTNER_TINT, RoundedCornerShape(3.dp)))
                     Spacer(Modifier.width(6.dp))
                     Text(
                         "情侣课表 · 粉色是 ${couplePartner?.name ?: "TA"} 的课",
@@ -747,14 +733,14 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                                         )
                                     }
                                     items(list, key = { it.id }) { c ->
-                                        CourseCard(c, schedule.campus, th) {
+                                        CourseCard(c, schedule.campus, th, compact = coupleActive) {
                                             detail = CourseSelection(c, currentWeek)
                                         }
                                     }
                                     if (plist.isNotEmpty()) {
                                         item(key = "ph$day") {
                                             Text(
-                                                "❤️ ${couplePartner?.name ?: "TA"} 的课",
+                                                "${couplePartner?.name ?: "TA"} 的课",
                                                 fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
                                                 color = PARTNER_TINT,
                                                 modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
@@ -765,7 +751,7 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                                             val thisWeek = partnerWeek != null &&
                                                 (c.weeks.isEmpty() || partnerWeek in c.weeks)
                                             PartnerCourseCard(
-                                                c, couplePartner!!.campus, th,
+                                                c, th,
                                                 dimmed = !thisWeek,
                                                 subtitle = if (thisWeek) null else "非本周 · ${weekLabel(c.weeks)}"
                                             ) {
@@ -783,10 +769,9 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
     }
 
     if (showSettings) {
-        SettingsDialog(schedule, onDone = {
-            showSettings = false
-            refreshState.value++
-        }, onShowTutorial = { showTutorial = true },
+        SettingsDialog(schedule, onDone = { showSettings = false },
+            onSaved = { refreshState.value++ },
+            onShowTutorial = { showTutorial = true },
             partner = couplePartner,
             coupleOn = coupleActive,
             onOpenCouple = { showCouple = true },
@@ -880,12 +865,12 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                         .verticalScroll(rememberScrollState())
                 ) {
                     // 规格：详情固定显示 节次/教室/老师/周次/学分；没数据显 "——"（不编造，学分可自己填）
-                    if (c.day == 0) InfoRow("⏰", "安排", "整周（周一至周五）", th)
+                    if (c.day == 0) InfoRow(SheetGlyph.Clock, "安排", "整周（周一至周五）", th)
                     else PeriodRows(c, sameName, schedule.campus, th)
-                    InfoRow("📍", "教室", c.location.ifEmpty { "——" }, th)
-                    InfoRow("👨‍🏫", "老师", c.teacher.ifEmpty { "——" }, th)
-                    InfoRow("🔁", "周次", weekLabel(c.weeks), th)
-                    InfoRow("🎓", "学分", c.credit.orEmpty().ifEmpty { "——" }, th)
+                    InfoRow(SheetGlyph.Place, "教室", c.location.ifEmpty { "——" }, th)
+                    InfoRow(SheetGlyph.Person, "老师", c.teacher.ifEmpty { "——" }, th)
+                    InfoRow(SheetGlyph.Calendar, "周次", weekLabel(c.weeks), th)
+                    InfoRow(SheetGlyph.School, "学分", c.credit.orEmpty().ifEmpty { "——" }, th)
                     // 课程投票入口：唯一会上网的功能，只在服务端配好时显示
                     if (ReviewApi.enabled) {
                         Spacer(Modifier.height(8.dp))
@@ -895,7 +880,11 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                     HorizontalDivider(color = th.divider, thickness = 1.dp)
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("📝 备忘录", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = th.textSecondary)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            SheetIcon(SheetGlyph.Edit, th.textSecondary, 14.dp)
+                            Spacer(Modifier.width(5.dp))
+                            Text("备忘录", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = th.textSecondary)
+                        }
                         if (noteDirty) Text("未保存", fontSize = 11.sp, color = th.textSecondary)
                     }
                     Spacer(Modifier.height(6.dp))
@@ -911,40 +900,28 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                         modifier = Modifier.fillMaxWidth().heightIn(min = 74.dp).testTag("detailNoteField")
                     )
                     Spacer(Modifier.height(8.dp))
-                    // 课程自定义颜色调色盘
-                    Text("🎨 课程颜色", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = th.textSecondary)
-                    Spacer(Modifier.height(6.dp))
-                    // FlowRow 自动换行放 20 个色圆
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
+                    Row(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        COURSE_COLOR_HUES.forEach { hue ->
-                            val isSelected = colorHue == hue.toInt()
-                            Box(
-                                Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (hue < 0) Color.Transparent
-                                        else cardColorFromHue(hue, th.dark).first
-                                    )
-                                    .border(
-                                        width = if (isSelected) 2.5.dp else 1.5.dp,
-                                        color = if (isSelected) th.textPrimary
-                                                else cardColorFromHue(hue, th.dark).second.copy(alpha = 0.4f),
-                                        shape = CircleShape
-                                    )
-                                    .clickable {
-                                        Repository.setCourseColorHue(c.name, hue.toInt())
-                                        colorHue = hue.toInt()
-                                        colorTickSignal.intValue++   // 触发网格重绘
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (hue < 0) Text("🔄", fontSize = 12.sp)
+                        val setHue: (Int) -> Unit = { hue ->
+                            if (hue != colorHue) {
+                                Repository.setCourseColorHue(c.name, hue)
+                                colorHue = hue
+                                colorTickSignal.intValue++
+                            }
+                        }
+                        HueWheel(
+                            colorHue, "课程颜色", color.first,
+                            colorForHue = { cardColorFromHue(it.toFloat(), th.dark).first },
+                            onHueChange = setHue,
+                            modifier = Modifier.testTag("courseHueWheel")
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text("课程颜色", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = th.textSecondary)
+                            TextButton(onClick = { setHue(-1) }, enabled = colorHue >= 0) {
+                                Text("跟随色系", fontSize = 12.sp)
                             }
                         }
                     }
@@ -1067,7 +1044,7 @@ fun AnnouncementDialog(version: String, body: String, url: String, th: AppColors
     val display = body.replace("\r\n", "\n").replace("**", "").trim()
     MacDialog(color = th.surface, onDismissRequest = onDone) { close ->
         Column(Modifier.fillMaxWidth()) {
-            DialogHeader(th, "🎉 更新公告", "📢")
+            DialogHeader(th, "更新公告", SheetGlyph.Notification)
             Spacer(Modifier.height(2.dp))
             Text(
                 version.removePrefix("v").removePrefix("V").let { "南林课程表 v$it" },
@@ -1148,745 +1125,6 @@ fun AppBackgroundImage(uri: String, dim: Int, tint: Color) {
     Box(Modifier.fillMaxSize().background(tint.copy(alpha = a * 0.85f)))
 }
 
-private data class CellTextLine(val text: String, val style: TextStyle, val lines: Int, val heightPx: Int)
-
-@Composable
-private fun CourseCellText(
-    name: String,
-    location: String,
-    teacher: String,
-    color: Color,
-    measurer: TextMeasurer
-) {
-    val density = LocalDensity.current
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 2.dp)) {
-        val width = constraints.maxWidth
-        val height = constraints.maxHeight
-        if (width == 0 || height == 0) return@BoxWithConstraints
-        val lines = remember(measurer, name, location, teacher, width, height) {
-            fitCourseText(name, location, teacher, measurer, width, height)
-        }
-        val space = (height - lines.sumOf { it.heightPx }).coerceAtLeast(0)
-        val gap = with(density) { (space / (lines.size + 1)).toDp().coerceAtMost(3.dp) }
-        Column(Modifier.fillMaxWidth().align(Alignment.Center), verticalArrangement = Arrangement.spacedBy(gap)) {
-            for (line in lines) {
-                Text(
-                    line.text, Modifier.fillMaxWidth(), color = color, style = line.style,
-                    maxLines = line.lines, overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-private fun fitCourseText(
-    name: String, location: String, teacher: String,
-    measurer: TextMeasurer, width: Int, height: Int
-): List<CellTextLine> {
-    fun measure(text: String, font: Float, title: Boolean = false, lines: Int = Int.MAX_VALUE): CellTextLine? {
-        if (text.isBlank()) return null
-        val style = TextStyle(
-            fontSize = font.sp,
-            lineHeight = (font + 1.5f).sp,
-            fontWeight = if (title) FontWeight.SemiBold else FontWeight.Normal,
-            textAlign = TextAlign.Center,
-            lineBreak = if (title) LineBreak.Heading else LineBreak.Simple
-        )
-        val layout = measurer.measure(
-            AnnotatedString(text), style = style, maxLines = lines, overflow = TextOverflow.Ellipsis,
-            constraints = Constraints.fixedWidth(width)
-        )
-        return CellTextLine(text, style, lines, layout.size.height)
-    }
-
-    for (font in 12 downTo 8) {
-        val sub = (font - 1.5f).coerceAtLeast(8f)
-        val complete = listOfNotNull(measure(name, font.toFloat(), title = true), measure(location, sub), measure(teacher, sub))
-        if (complete.sumOf { it.heightPx } <= height) return complete
-    }
-
-    // 单节课或重叠卡片至少给课名留一行，剩余空间优先显示教师。
-    val shortTitle = measure(name, 9f, title = true, lines = 1)
-    val teacherHeight = height - (shortTitle?.heightPx ?: 0)
-    val teacherText = measure(teacher, 8f, lines = 2)?.takeIf { it.heightPx <= teacherHeight }
-        ?: measure(teacher, 8f, lines = 1)?.takeIf { it.heightPx < height }
-    val titleHeight = height - (teacherText?.heightPx ?: 0)
-    val titleLine = measure(name, 9f, title = true, lines = 2)?.takeIf { it.heightPx <= titleHeight }
-        ?: shortTitle
-    val roomHeight = height - (titleLine?.heightPx ?: 0) - (teacherText?.heightPx ?: 0)
-    val room = measure(location, 8f, lines = 1)?.takeIf { it.heightPx <= roomHeight }
-    if ((titleLine?.heightPx ?: 0) > titleHeight && teacherText != null) return listOf(teacherText)
-    return listOfNotNull(titleLine, room, teacherText)
-}
-
-@Composable
-fun CourseCard(c: Course, campus: String, th: AppColors, onClick: () -> Unit) {
-    val times = CampusTimes.times(campus)
-    val t1 = c.startTime.ifEmpty { times[c.startPeriod]?.first ?: "" }
-    val t2 = c.endTime.ifEmpty { times[c.endPeriod]?.second ?: "" }
-    val span = if (c.startPeriod == c.endPeriod) "第${c.startPeriod}节"
-    else "第${c.startPeriod}-${c.endPeriod}节"
-    val (bg, fg) = remember(c.name, th, colorTickSignal.intValue) { courseCardColor(c.name, th) }
-    Card(
-        onClick = onClick,
-        modifier = Modifier.padding(bottom = 8.dp).fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = th.surface)
-    ) {
-        Row(Modifier.fillMaxWidth().padding(12.dp)) {
-            Column(
-                Modifier.width(82.dp).background(bg, RoundedCornerShape(10.dp)).padding(vertical = 9.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(if (c.day == 0) "整周" else span, fontSize = 13.sp, lineHeight = 18.sp,
-                    fontWeight = FontWeight.Bold, color = fg)
-                if (c.day != 0 && t1.isNotEmpty() && t2.isNotEmpty()) {
-                    Text("$t1–$t2", fontSize = 10.sp, lineHeight = 15.sp, color = fg)
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(c.name, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 20.sp,
-                    color = th.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val info = listOf(c.location, c.teacher).filter { it.isNotBlank() }.joinToString(" · ")
-                if (info.isNotEmpty()) Text(info, fontSize = 13.sp, lineHeight = 18.sp, color = th.textPrimary)
-                Text(weekLabel(c.weeks), fontSize = 12.sp, lineHeight = 17.sp, color = th.textSecondary)
-                if (!c.note.isNullOrEmpty()) {
-                    Text("📝 ${c.note}", fontSize = 12.sp, lineHeight = 17.sp, color = th.textPrimary)
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun TimetableView(
-    schedule: Schedule,
-    currentWeek: Int,
-    th: AppColors,
-    today: LocalDate,
-    nowPeriod: Int,
-    settingsKey: Int,
-    pagerState: PagerState,
-    onCourseClick: (Course, Int) -> Unit,
-    onAddCourse: (day: Int, period: Int, viewedWeek: Int) -> Unit,
-    partner: PartnerSchedule? = null,
-    showPartner: Boolean = false,
-    onPartnerClick: (Course) -> Unit = {}
-) {
-    // 横向翻周手感：默认要拖过半屏才翻页（snapPositionalThreshold=0.5）、吸附动画偏软。
-    // 这里调"更灵敏 + 更跟手"：拖过约 1/3 屏就翻页，吸附用无回弹的中等刚度 spring（收得更利落）。
-    val pagerFling = PagerDefaults.flingBehavior(
-        state = pagerState,
-        pagerSnapDistance = PagerSnapDistance.atMost(1),
-        snapAnimationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
-        snapPositionalThreshold = 0.34f
-    )
-    val viewedWeek = pagerState.settledPage + 1
-    val scope = rememberCoroutineScope()
-    val measurer = rememberTextMeasurer(cacheSize = 192)
-    // 只有父行负责纵向滚动，避免预加载的相邻周改写当前周的滚动范围。
-    val bottomRows = remember(schedule.courses, viewedWeek, partner, showPartner, schedule.termStartMonday) {
-        fun rows(courses: List<Course>, week: Int) =
-            (courses.count { it.day == 0 && (it.weeks.isEmpty() || week in it.weeks) } + 4) / 5
-        val partnerWeek = if (showPartner && partner != null)
-            CoupleCode.partnerWeek(schedule.termStartMonday, partner.termStartMonday, viewedWeek) else null
-        rows(schedule.courses, viewedWeek) +
-            if (partnerWeek != null && partner != null) rows(partner.courses, partnerWeek) else 0
-    }
-    var selectedKey by remember { mutableStateOf<String?>(null) }
-    var selectedPeriod by remember { mutableIntStateOf(1) }
-    // 翻周时清除选中高亮
-    LaunchedEffect(viewedWeek) { selectedKey = null }
-    // 外观设置只读一次；settingsKey 变化（改了设置）时重读——原先靠整树重建生效，现在显式带 key
-    val showOtherWeek = remember(settingsKey) { Repository.showOtherWeekCourses }
-    val startSunday = remember(settingsKey) { Repository.weekStartSunday }
-    val dayCols = remember(startSunday) { if (startSunday) listOf(7, 1, 2, 3, 4, 5, 6) else (1..7).toList() }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().background(th.surface).padding(bottom = 5.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(46.dp), contentAlignment = Alignment.Center) {
-                Text("节次", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = th.textSecondary)
-            }
-            // 日期条跟随同一个 Pager 的位移。滚动帧只平移图层，日期文字无需重新布局。
-            val datePage = pagerState.currentPage
-            Box(
-                Modifier.weight(1f).height(44.dp).clipToBounds().testTag("dateStrip")
-                    .scrollable(pagerState, Orientation.Horizontal, reverseDirection = true, flingBehavior = pagerFling)
-            ) {
-                val firstPage = (datePage - 1).coerceAtLeast(0)
-                val lastPage = (datePage + 1).coerceAtMost(pagerState.pageCount - 1)
-                for (page in firstPage..lastPage) {
-                    key(page) {
-                        val dates = remember(schedule.termStartMonday, page, startSunday) {
-                            weekDates(schedule.termStartMonday, page + 1, startSunday)
-                        }
-                        Row(Modifier.fillMaxWidth().graphicsLayer {
-                            translationX = (page - pagerState.currentPage - pagerState.currentPageOffsetFraction) * size.width
-                        }) {
-                            for ((i, date) in dates.withIndex()) {
-                                val isToday = date == today
-                                Column(
-                                    Modifier.weight(1f).padding(horizontal = 2.dp).height(44.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isToday) th.accent else Color.Transparent),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Text(
-                                        if (isToday) "今天" else dayNameShort(dayCols[i]),
-                                        fontSize = 12.sp, lineHeight = 17.sp,
-                                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isToday) th.onAccent else th.textPrimary
-                                    )
-                                    Text(
-                                        date?.let { "${it.monthValue}/${it.dayOfMonth}" } ?: "",
-                                        fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1,
-                                        color = if (isToday) th.onAccent else th.textSecondary
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        HorizontalDivider(color = th.divider, thickness = 1.dp)
-
-        // 滑到别的周时提示"回到本周"
-        AnimatedVisibility(
-            visible = viewedWeek != currentWeek,
-            enter = fadeIn(tween(140)),
-            exit = fadeOut(tween(110))
-        ) {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(
-                    "回到第 $currentWeek 周（本周）",
-                    fontSize = 11.sp, color = th.accent,
-                    modifier = Modifier
-                        .padding(vertical = 4.dp)
-                        .background(th.accent.copy(alpha = 0.2f), RoundedCornerShape(20.dp))
-                        .clickable { scope.launch { pagerState.animateScrollToPage((currentWeek - 1).coerceIn(0, 52)) } }
-                        .padding(horizontal = 12.dp, vertical = 3.dp)
-                )
-            }
-        }
-
-        WeekGridRow(bottomRows, showPartner, Modifier.weight(1f).fillMaxWidth()) { slotH ->
-            // 左列：节次 + 上课时间（与课表格子共用纵向滚动状态，上下滑动时一起动）
-            Column(Modifier.width(46.dp)) {
-                // 当前正上的节次整列只算一次（原来每节都重新解析时间，是滑动卡顿的一处）
-                val nowP = if (viewedWeek == currentWeek) nowPeriod else -1
-                val campusTimes = CampusTimes.times(schedule.campus)
-                for (p in 1..11) {
-                    val isNow = p == nowP
-                    Box(Modifier.height(slotH).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Column(Modifier.deerLabel(th), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                "$p", fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold,
-                                color = if (isNow) th.accent else th.textPrimary
-                            )
-                            val t = campusTimes[p]
-                            Text(
-                                t?.first ?: "", fontSize = 9.sp, lineHeight = 12.sp,
-                                color = if (isNow) th.accent else th.textSecondary
-                            )
-                            Text(
-                                t?.second ?: "", fontSize = 9.sp, lineHeight = 12.sp,
-                                color = if (isNow) th.accent else th.textSecondary
-                            )
-                        }
-                    }
-                }
-                // 按当前周和情侣课表的整周安排行数对齐左列。
-                if (bottomRows > 0) {
-                    Column {
-                        repeat(bottomRows) { r ->
-                            Box(Modifier.height(slotH * 0.78f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                if (r == 0) {
-                                    Text("安排", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = th.textSecondary,
-                                        modifier = Modifier.deerLabel(th))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            // 左右滑动切换周次，每页一周的 7 列课程
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.weight(1f)
-                    .height(slotH * 11 + slotH * 0.78f * bottomRows)
-                    .testTag("weekPager"),
-                verticalAlignment = Alignment.Top,
-                flingBehavior = pagerFling,
-                beyondViewportPageCount = 1
-            ) { page ->
-                val week = page + 1
-                val showOther = showOtherWeek
-                val inWeek = remember(schedule.courses, week) {
-                    schedule.courses.filter { it.weeks.isEmpty() || week in it.weeks }
-                }
-                val otherWeek = remember(schedule.courses, week, showOther) {
-                    if (showOther) schedule.courses
-                        .filter { it.weeks.isNotEmpty() && week !in it.weeks && it.day != 0 }
-                    else emptyList()
-                }
-                val byDay = remember(inWeek) { inWeek.groupBy { it.day } }
-                val othersByDay = remember(otherWeek) { otherWeek.groupBy { it.day } }
-                // 情侣课表：按日历日期把我的周次换算成 TA 的周次，再取 TA 这一周要上的课
-                val partnerWeek = remember(partner?.termStartMonday, schedule.termStartMonday, week) {
-                    partner?.let {
-                        CoupleCode.partnerWeek(schedule.termStartMonday, it.termStartMonday, week)
-                    }
-                }
-                val partnerInWeek = remember(partner, showPartner, partnerWeek) {
-                    if (!showPartner || partner == null || partnerWeek == null) emptyList()
-                    else partner.courses.filter { it.weeks.isEmpty() || partnerWeek in it.weeks }
-                }
-                val partnerByDay = remember(partnerInWeek) { partnerInWeek.groupBy { it.day } }
-                val dates = remember(schedule.termStartMonday, week, startSunday) {
-                    weekDates(schedule.termStartMonday, week, startSunday)
-                }
-                Column(Modifier.fillMaxSize()) {
-                    // 用 Column（不是 Box）纵向排列：11 节网格在上，"安排"行紧跟其下。
-                    // 曾经用 Box 是为了把"整周实习"大卡片盖在网格上，那个叠加已移除；
-                    // 若仍是 Box，子项默认贴顶堆叠，"安排"行会压到课表顶部（用户报的 bug）。
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(Modifier.fillMaxWidth().testTag("gridBody")) {
-                            for ((i, d) in dayCols.withIndex()) {
-                                val dayCourses = byDay[d].orEmpty()
-                                val dayPartner = partnerByDay[d].orEmpty()
-                                val partnerBlocks = remember(dayCourses, dayPartner, slotH) {
-                                    dayPartner.map { pc ->
-                                        val overlaps = dayCourses.any {
-                                            it.startPeriod <= pc.endPeriod && pc.startPeriod <= it.endPeriod
-                                        }
-                                        val span = pc.endPeriod - pc.startPeriod + 1
-                                        val fullHeight = slotH * span - 4.dp
-                                        val height = if (overlaps) partnerBarHeight(slotH, span) else fullHeight
-                                        val top = slotH * pc.endPeriod - 2.dp - height
-                                        PartnerGridBlock(pc, top, height, overlaps)
-                                    }
-                                }
-                                Box(
-                                    Modifier
-                                        .weight(1f)
-                                        .height(slotH * 11)
-                                        .then(if (dates.getOrNull(i) == today) th.todayColumn() else Modifier)
-                                        .drawBehind {
-                                            // 横线标出每一节的边界，长空档也能准确找到要补的课。
-                                            for (p in 1..10) {
-                                                val y = size.height * p / 11f
-                                                drawLine(th.divider.copy(alpha = 0.6f), Offset(0f, y),
-                                                    Offset(size.width, y), 0.5.dp.toPx())
-                                            }
-                                        }
-                                ) {
-                                    Column(Modifier.fillMaxSize()) {
-                                    // 键里必须带 d（星期几）：一周起点切换时每列位置对应的 d 变了，
-                                    // 只按 week/inWeek 缓存会返回旧列的课（表现为"日期条换了、课表不动"）
-                                    for (seg in remember(d, week, inWeek, otherWeek) {
-                                        daySegments(byDay[d] ?: emptyList(), othersByDay[d] ?: emptyList())
-                                    }) {
-                                        val c = seg.course
-                                        if (c != null) {
-                                            val color = remember(c.name, th, colorTickSignal.intValue) {
-                                                courseCardColor(c.name, th)
-                                            }
-                                            val dimmed = seg.dim
-                                            val bodyAlpha = if (dimmed) 0.55f else 1f
-                                            val cellSelected = !dimmed && selectedKey == "c:" + c.id
-                                            val cellScale by animateFloatAsState(
-                                                targetValue = if (cellSelected) 0.97f else 1f,
-                                                animationSpec = tween(130),
-                                                label = "cellSel"
-                                            )
-                                            Box(
-                                                Modifier
-                                                    .padding(horizontal = 1.dp, vertical = 2.dp)
-                                                    .height(slotH * seg.span - 4.dp)
-                                                    .fillMaxWidth()
-                                                    .graphicsLayer { scaleX = cellScale; scaleY = cellScale }
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(
-                                                        if (dimmed) color.first.copy(alpha = 0.30f)
-                                                        else color.first
-                                                    )
-                                                    .then(if (th.deer && !dimmed) Modifier.deerGlaze(color.second, th.dark) else Modifier)
-                                                    .then(if (cellSelected) Modifier.border(2.dp, th.accent, RoundedCornerShape(10.dp)) else Modifier)
-                                                    .semantics {
-                                                        onClick("打开课程详情") { onCourseClick(c, week); true }
-                                                    }
-                                                    .pointerInput(c, week, dimmed) {
-                                                        val key = "c:${c.id}"
-                                                        detectTapGestures {
-                                                            if (dimmed || selectedKey == key) onCourseClick(c, week)
-                                                            else selectedKey = key
-                                                        }
-                                                    }
-                                            ) {
-                                                val textPadding = remember(partnerBlocks, seg.start, seg.span, slotH) {
-                                                    val top = slotH * (seg.start - 1) + 2.dp
-                                                    val bottom = slotH * (seg.start + seg.span - 1) - 2.dp
-                                                    courseTextPadding(top, bottom, partnerBlocks)
-                                                }
-                                                Box(Modifier.fillMaxSize().padding(textPadding)) {
-                                                    CourseCellText(c.name, c.location, c.teacher, color.second.copy(alpha = bodyAlpha), measurer)
-                                                }
-                                                if (!c.note.isNullOrEmpty() && !dimmed) {
-                                                    Text(
-                                                        "📝", fontSize = 9.sp,
-                                                        modifier = Modifier.align(Alignment.TopEnd).padding(3.dp)
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            // 空白格：单击选中、双击（或选中后再次单击）才添加课程
-                                            val blankKey = "b:$d:${seg.start}"
-                                            val blankSel = selectedKey == blankKey &&
-                                                selectedPeriod in seg.start until (seg.start + seg.span)
-                                            Box(
-                                                Modifier
-                                                    .padding(horizontal = 1.dp, vertical = 1.dp)
-                                                    .height(slotH * seg.span - 2.dp)
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .testTag(blankKey)
-                                                    .pointerInput(d, seg.start, seg.span, week) {
-                                                        // 多节连空只绘制一个块，按手指落点还原实际节次。
-                                                        fun periodAt(y: Float) = seg.start +
-                                                            (y * seg.span / size.height).toInt().coerceIn(0, seg.span - 1)
-                                                        detectTapGestures {
-                                                            val period = periodAt(it.y)
-                                                            if (selectedKey == blankKey && selectedPeriod == period) {
-                                                                onAddCourse(d, period, week)
-                                                            } else {
-                                                                selectedKey = blankKey
-                                                                selectedPeriod = period
-                                                            }
-                                                        }
-                                                    },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (blankSel) {
-                                                    Box(
-                                                        Modifier.align(Alignment.TopCenter)
-                                                            .offset { IntOffset(0, (slotH * (selectedPeriod - seg.start)).roundToPx()) }
-                                                            .height(slotH - 2.dp).fillMaxWidth()
-                                                            .border(2.dp, th.accent, RoundedCornerShape(8.dp)),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Text("+", fontSize = 15.sp, color = th.accent)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    }
-                                    for (block in partnerBlocks) {
-                                        PartnerCourseBlock(block, th, measurer) { onPartnerClick(block.course) }
-                                    }
-                                }
-                            }
-                        }
-                        // 最底部区域：整周安排（实习/实验/课程设计）。
-                        // 只显示"当前查看的这一周"确实要上的（周次命中），没有就整块不显示；
-                        // 内容横跨【周一~周五】这 5 列，与上面网格的列严格对齐（切换周一/周日起点也跟着移）。
-                        // 每行最多放 5 张卡，多出来的换行铺开——教务备注里几门实习/实验就全显示几门，一张不丢
-                        val weekBottom = remember(schedule.courses, week) {
-                            schedule.courses.filter { it.day == 0 && (it.weeks.isEmpty() || week in it.weeks) }
-                        }
-                        // TA 的整周安排（实习/实验）也铺在同一行，玫瑰色卡片 + ❤️ 区分
-                        val partnerBottom = remember(partnerInWeek, showPartner) {
-                            if (showPartner) partnerInWeek.filter { it.day == 0 } else emptyList()
-                        }
-                        if (weekBottom.isNotEmpty() || partnerBottom.isNotEmpty()) {
-                            // 周日为起点时：周日占第 1 列 → 周一到周五整体右移 1 列，周六收尾
-                            val leadCols = if (startSunday) 1f else 0f
-                            val trailCols = if (startSunday) 1f else 2f
-                            Column(Modifier.fillMaxWidth().testTag("bottomRow")) {
-                                for (rowCards in weekBottom.chunked(5)) {
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .height(slotH * 0.78f)
-                                            .padding(vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (leadCols > 0f) Spacer(Modifier.weight(leadCols))
-                                        Row(
-                                            Modifier.weight(5f).fillMaxHeight().testTag("bottomCards"),
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                        ) {
-                                            for (b in rowCards) {
-                                                check(colorTickSignal.intValue >= 0)  // Compose 依赖
-                                                val color = courseCardColor(b.name, th)
-                                                Column(
-                                                    Modifier
-                                                        .weight(1f)
-                                                        .fillMaxHeight()
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(color.first)
-                                                        .clickable { onCourseClick(b, week) }
-                                                        .padding(horizontal = 5.dp, vertical = 3.dp)
-                                                ) {
-                                                    Text(
-                                                        b.name, fontSize = 9.5.sp, lineHeight = 11.sp,
-                                                        fontWeight = FontWeight.SemiBold, color = color.second,
-                                                        maxLines = 2, overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    // 老师（有则带出）+ 周次
-                                                    val sub = buildList {
-                                                        if (b.teacher.isNotBlank()) add(b.teacher)
-                                                        add(weekLabel(b.weeks))
-                                                    }.joinToString(" · ")
-                                                    Text(
-                                                        sub, fontSize = 8.sp, lineHeight = 9.sp,
-                                                        color = color.second.copy(alpha = 0.7f),
-                                                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        if (trailCols > 0f) Spacer(Modifier.weight(trailCols))
-                                    }
-                                }
-                                // TA 的整周安排：同样横跨周一~周五，玫瑰色底 + ❤️
-                                for (rowCards in partnerBottom.chunked(5)) {
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .height(slotH * 0.78f)
-                                            .padding(vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (leadCols > 0f) Spacer(Modifier.weight(leadCols))
-                                        Row(
-                                            Modifier.weight(5f).fillMaxHeight(),
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                        ) {
-                                            for (b in rowCards) {
-                                                PartnerBottomCard(b, th, Modifier.weight(1f)) {
-                                                    onPartnerClick(b)
-                                                }
-                                            }
-                                        }
-                                        if (trailCols > 0f) Spacer(Modifier.weight(trailCols))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** 高度接近一屏时略微收紧行高，尽量显示完整安排。小屏仍可纵向滚动。 */
-@Composable
-private fun WeekGridRow(
-    bottomRows: Int, showPartner: Boolean, modifier: Modifier, content: @Composable RowScope.(Dp) -> Unit
-) {
-    BoxWithConstraints(modifier) {
-        val density = LocalDensity.current
-        val slotH = with(density) {
-            val px = (constraints.maxHeight / (11f + 0.78f * bottomRows)).toInt()
-            val minHeight = maxOf((if (showPartner) 62.dp else 54.dp).roundToPx(), 43.sp.roundToPx())
-            px.coerceIn(minHeight, maxOf(minHeight, 58.dp.roundToPx())).toDp()
-        }
-        Row(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("weekScroll")) {
-            content(slotH)
-        }
-    }
-}
-
-/** 一天 11 节的布局段：课程块 + 可点击的空白块（重叠时裁剪保证不越界）；dim=非本周半透明课 */
-private data class GridSeg(val course: Course?, val start: Int, val span: Int, val dim: Boolean = false)
-
-private fun daySegments(list: List<Course>, sub: List<Course> = emptyList()): List<GridSeg> {
-    val segs = mutableListOf<GridSeg>()
-    var cursor = 1
-    // 同名且上下相邻的课先合并成一个跨节大格（仅显示层；不改数据）
-    for (c in mergeSameNameVertical(list)) {
-        val start = maxOf(c.startPeriod, cursor)
-        val end = minOf(c.endPeriod, 11)
-        if (end < start) continue
-        if (start > cursor) segs.add(GridSeg(null, cursor, start - cursor))
-        segs.add(GridSeg(c, start, end - start + 1))
-        cursor = end + 1
-    }
-    if (cursor <= 11) segs.add(GridSeg(null, cursor, 11 - cursor + 1))
-    if (sub.isEmpty()) return segs
-    // 非本周课（半透明）：只填进本周课没占用的空段，不与本周课重叠
-    val subs = sub.sortedBy { it.startPeriod }
-    val filled = mutableListOf<GridSeg>()
-    for (seg in segs) {
-        if (seg.course != null) {
-            filled.add(seg)
-            continue
-        }
-        val segEnd = seg.start + seg.span - 1
-        var next = seg.start
-        for (course in subs) {
-            if (next > segEnd || course.startPeriod > segEnd) break
-            val start = maxOf(course.startPeriod, next)
-            val end = minOf(course.endPeriod, segEnd)
-            if (end < start) continue
-            if (start > next) filled.add(GridSeg(null, next, start - next))
-            filled.add(GridSeg(course, start, end - start + 1, dim = true))
-            next = end + 1
-        }
-        if (next <= segEnd) filled.add(GridSeg(null, next, segEnd - next + 1))
-    }
-    return filled
-}
-
-private fun partnerBarHeight(slot: Dp, span: Int) = (slot * span * 0.5f).coerceIn(24.dp, 64.dp)
-
-private data class PartnerGridBlock(val course: Course, val top: Dp, val height: Dp, val overlaps: Boolean)
-
-/** 把文字放在课程卡内最大的未遮挡区域，节次部分相交时也能留出位置。 */
-private fun courseTextPadding(top: Dp, bottom: Dp, blocks: List<PartnerGridBlock>): PaddingValues {
-    if (blocks.isEmpty()) return PaddingValues(0.dp)
-    var cursor = top
-    var freeStart = top
-    var freeEnd = top
-    for (block in blocks.sortedBy { it.top }) {
-        if (block.top >= bottom) break
-        val end = block.top + block.height
-        if (end <= cursor) continue
-        if (block.top - cursor > freeEnd - freeStart) {
-            freeStart = cursor
-            freeEnd = block.top
-        }
-        cursor = minOf(bottom, end)
-    }
-    if (bottom - cursor > freeEnd - freeStart) {
-        freeStart = cursor
-        freeEnd = bottom
-    }
-    return PaddingValues(top = freeStart - top, bottom = bottom - freeEnd)
-}
-
-/**
- * 情侣课表：TA 的课程块叠加在我的课网格上。
- * 与我的课同时段时改成底部横条（overlapOwn），我的课名在上半部分仍完整可见。
- */
-@Composable
-private fun PartnerCourseBlock(
-    block: PartnerGridBlock,
-    th: AppColors,
-    measurer: TextMeasurer,
-    onClick: () -> Unit
-) {
-    val (background, text) = partnerCardColors(th.dark)
-    val shape = RoundedCornerShape(10.dp)
-    val course = block.course
-    Box(
-        Modifier.fillMaxWidth()
-            .offset(y = block.top)
-            .padding(horizontal = 1.dp)
-            .height(block.height)
-            .clip(shape)
-            .background(background)
-            .border(if (block.overlaps) 2.dp else 1.5.dp, PARTNER_TINT.copy(alpha = 0.8f), shape)
-            .testTag("partner:${course.id}")
-            .clickable(onClick = onClick)
-    ) {
-        CourseCellText("❤️ ${course.name}", course.location, course.teacher, text, measurer)
-    }
-}
-
-/** 列表视图里 TA 的课程卡片（玫瑰色底，点开只读详情）。
- *  dimmed=true 表示这周不上（列表是全学期总览），整体淡化并标出实际周次 */
-@Composable
-fun PartnerCourseCard(
-    c: Course,
-    campus: String,
-    th: AppColors,
-    dimmed: Boolean = false,
-    subtitle: String? = null,
-    onClick: () -> Unit
-) {
-    val colors = partnerCardColors(th.dark)
-    val times = CampusTimes.times(campus)
-    val t1 = c.startTime.ifEmpty { times[c.startPeriod]?.first ?: "" }
-    val t2 = c.endTime.ifEmpty { times[c.endPeriod]?.second ?: "" }
-    val span = if (c.startPeriod == c.endPeriod) "第${c.startPeriod}节"
-    else "第${c.startPeriod}-${c.endPeriod}节"
-    Card(
-        Modifier.padding(bottom = 8.dp).fillMaxWidth().clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (dimmed) colors.first.copy(alpha = 0.45f) else colors.first
-        )
-    ) {
-        Column(Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "❤️ ${c.name}", fontWeight = FontWeight.Bold, fontSize = 15.sp,
-                    color = colors.second.copy(alpha = if (dimmed) 0.6f else 1f),
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (subtitle != null) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        subtitle, fontSize = 10.sp, color = colors.second.copy(alpha = 0.75f),
-                        maxLines = 1
-                    )
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            val info = buildList {
-                if (c.day != 0) add("⏰ $span" + if (t1.isNotEmpty() && t2.isNotEmpty()) "（$t1-$t2）" else "")
-                if (c.location.isNotEmpty()) add("📍 ${c.location}")
-                if (c.teacher.isNotEmpty()) add("👨‍🏫 ${c.teacher}")
-                if (subtitle == null) add("🗓️ ${weekLabel(c.weeks)}")
-            }
-            info.forEach {
-                Text(
-                    it, fontSize = 11.5.sp, lineHeight = 16.sp,
-                    color = colors.second.copy(alpha = if (dimmed) 0.55f else 0.85f)
-                )
-            }
-        }
-    }
-}
-
-/** 网格底部「安排」行里 TA 的整周课程卡（实习/实验） */
-@Composable
-fun PartnerBottomCard(b: Course, th: AppColors, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val colors = partnerCardColors(th.dark)
-    Column(
-        modifier
-            .fillMaxHeight()
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.first)
-            .border(1.dp, PARTNER_TINT.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 5.dp, vertical = 3.dp)
-    ) {
-        Text(
-            "❤️ ${b.name}", fontSize = 9.5.sp, lineHeight = 11.sp,
-            fontWeight = FontWeight.SemiBold, color = colors.second,
-            maxLines = 2, overflow = TextOverflow.Ellipsis
-        )
-        val sub = buildList {
-            if (b.teacher.isNotBlank()) add(b.teacher)
-            add(weekLabel(b.weeks))
-        }.joinToString(" · ")
-        Text(
-            sub, fontSize = 8.sp, lineHeight = 9.sp,
-            color = colors.second.copy(alpha = 0.7f),
-            maxLines = 1, overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
 /** TA 的课程详情：只读，不提供编辑/删除 */
 @Composable
 fun PartnerCourseDialog(partner: PartnerSchedule, c: Course, th: AppColors, onDismiss: () -> Unit) {
@@ -1902,13 +1140,13 @@ fun PartnerCourseDialog(partner: PartnerSchedule, c: Course, th: AppColors, onDi
     }
     MacDialog(color = th.surface, onDismissRequest = onDismiss) { close ->
         Column(Modifier.fillMaxWidth()) {
-            DialogHeader(th, "${partner.name} 的课", "❤️")
+            DialogHeader(th, "${partner.name} 的课", SheetGlyph.Heart)
             Spacer(Modifier.height(10.dp))
-            InfoRow("📚", "课程", c.name, th)
-            InfoRow("👨‍🏫", "老师", c.teacher, th)
-            InfoRow("📍", "教室", c.location, th)
-            InfoRow("⏰", "时间", timeText, th)
-            InfoRow("🗓️", "周次", weekLabel(c.weeks), th)
+            InfoRow(SheetGlyph.Book, "课程", c.name, th)
+            InfoRow(SheetGlyph.Person, "老师", c.teacher, th)
+            InfoRow(SheetGlyph.Place, "教室", c.location, th)
+            InfoRow(SheetGlyph.Clock, "时间", timeText, th)
+            InfoRow(SheetGlyph.Calendar, "周次", weekLabel(c.weeks), th)
             Spacer(Modifier.height(8.dp))
             Text(
                 "这是 TA 的课表内容，只读；不会影响你自己的课表。",
@@ -2015,7 +1253,7 @@ fun ReviewsDialog(course: String, teacher: String, th: AppColors, onDismiss: () 
     MacDialog(color = th.surface, onDismissRequest = onDismiss) { close ->
         Column(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                DialogHeader(th, "推荐这门课吗", "👍")
+                DialogHeader(th, "推荐这门课吗", SheetGlyph.Approve)
                 Spacer(Modifier.weight(1f))
                 Text("匿名 · 云端", fontSize = 10.sp, color = th.textSecondary)
             }
@@ -2204,7 +1442,7 @@ fun CoupleDialog(
                     .verticalScroll(rememberScrollState())
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    DialogHeader(th, "情侣课表", "❤️")
+                    DialogHeader(th, "情侣课表", SheetGlyph.Heart)
                     Spacer(Modifier.weight(1f))
                     Text("仅存本机", fontSize = 10.sp, color = th.textSecondary)
                 }
@@ -2217,7 +1455,7 @@ fun CoupleDialog(
 
                 val bound = partner
                 if (bound != null) {
-                    SectionTitle("已绑定", th.accent, "💑")
+                    SectionTitle("已绑定", th.accent, SheetGlyph.Heart)
                     SettingsCard(th) {
                         // 课表会变（选课/调课）：标出这份情侣码是什么时候导入的，
                         // 让用户知道数据有多旧、该不该让 TA 重发一个
@@ -2227,12 +1465,12 @@ fun CoupleDialog(
                             boundTimeLabel()?.let { append(" · $it") }
                         }
                         SettingsRow(
-                            th, "❤️", PARTNER_TINT, "${bound.name} 的课表",
+                            th, SheetGlyph.Heart, PARTNER_TINT, "${bound.name} 的课表",
                             subtitle = boundDesc
                         )
                         SettingsDivider(th)
                         SettingsSwitchRow(
-                            th, "👀", PARTNER_TINT, "在课表中显示 TA 的课",
+                            th, SheetGlyph.Visible, PARTNER_TINT, "在课表中显示 TA 的课",
                             coupleView,
                             { on ->
                                 Repository.coupleView = on
@@ -2243,7 +1481,7 @@ fun CoupleDialog(
                         SettingsDivider(th)
                         if (!confirmUnbind) {
                             SettingsRow(
-                                th, "🗑️", dangerRed(th), "解除绑定",
+                                th, SheetGlyph.Delete, dangerRed(th), "解除绑定",
                                 subtitle = "清除本机保存的 TA 的课表",
                                 onClick = { confirmUnbind = true }
                             ) { SettingsChevron(th) }
@@ -2277,10 +1515,10 @@ fun CoupleDialog(
                     }
                 }
 
-                SectionTitle("我的情侣码", th.accent, "💌")
+                SectionTitle("我的情侣码", th.accent, SheetGlyph.Mail)
                 SettingsCard(th) {
                     SettingField(
-                        th, "📛", myName,
+                        th, SheetGlyph.Person, myName,
                         { myName = it.take(12); persistName() },
                         "我的昵称（TA 会看到）"
                     )
@@ -2356,7 +1594,7 @@ fun CoupleDialog(
                     }
                 }
 
-                SectionTitle("导入 TA 的情侣码", th.accent, "📥")
+                SectionTitle("导入 TA 的情侣码", th.accent, SheetGlyph.Download)
                 SettingsCard(th) {
                     Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                         // 按钮放在输入框【上方】：输入长码时键盘弹起会盖住下方内容，
@@ -2477,13 +1715,13 @@ fun AddCourseDialog(
 
     MacDialog(color = th.surface, onDismissRequest = onDismiss) { close ->
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            DialogHeader(th, "添加课程", "➕")
+            DialogHeader(th, "添加课程", SheetGlyph.Add)
             Spacer(Modifier.height(10.dp))
-            SettingField(th, "📚", name, { name = it }, "课程名（必填）", padded = false)
+            SettingField(th, SheetGlyph.Book, name, { name = it }, "课程名（必填）", padded = false)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SettingField(th, "👨🏫", teacher, { teacher = it }, "老师", padded = false, modifier = Modifier.weight(1f))
-                SettingField(th, "📍", loc, { loc = it }, "教室", padded = false, modifier = Modifier.weight(1f))
+                SettingField(th, SheetGlyph.Person, teacher, { teacher = it }, "老师", padded = false, modifier = Modifier.weight(1f))
+                SettingField(th, SheetGlyph.Place, loc, { loc = it }, "教室", padded = false, modifier = Modifier.weight(1f))
             }
             Spacer(Modifier.height(12.dp))
             Text("上课时间（点选 / 拖拽，可多选组合）", fontSize = 12.sp, color = th.textSecondary)
@@ -2518,7 +1756,7 @@ fun AddCourseDialog(
     }
 }
 
-/** 编辑课程里的可视化选时段：7 列(星期) × 11 行(节次)，可连续点选 / 拖拽，多选组合出多个时段。
+/** 编辑课程里的可视化选时段，支持从第 1 节到第 12 节连续点选或拖拽。
  *  右上角「放大」按钮可全屏放大选择，格子更大更好拖。 */
 @Composable
 fun PeriodPicker(selected: Set<Pair<Int, Int>>, th: AppColors, onChange: (Set<Pair<Int, Int>>) -> Unit) {
@@ -2537,7 +1775,7 @@ fun PeriodPicker(selected: Set<Pair<Int, Int>>, th: AppColors, onChange: (Set<Pa
         Spacer(Modifier.height(2.dp))
         // 常规格子 32 × 20 dp；窄屏由父容器约束宽度，七列一起等分缩小。
         PeriodGrid(selected, th, onChange,
-            Modifier.width(242.dp).height(240.dp).align(Alignment.CenterHorizontally))
+            Modifier.width(242.dp).height(260.dp).align(Alignment.CenterHorizontally))
     }
     if (enlarged) {
         // 全屏放大：格子按屏幕尺寸铺开，好拖好点
@@ -2575,7 +1813,7 @@ private fun PeriodGrid(
         }
         Row(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.width(18.dp).fillMaxHeight()) {
-                for (p in 1..11) Box(
+                for (p in 1..12) Box(
                     Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center
                 ) { Text("$p", fontSize = 9.sp, lineHeight = 11.sp, color = th.textSecondary) }
             }
@@ -2585,7 +1823,7 @@ private fun PeriodGrid(
                     .pointerInput(Unit) {
                         fun cell(x: Float, y: Float): Pair<Int, Int> =
                             ((x * 7 / size.width).toInt().coerceIn(0, 6) + 1) to
-                                ((y * 11 / size.height).toInt().coerceIn(0, 10) + 1)
+                                ((y * 12 / size.height).toInt().coerceIn(0, 11) + 1)
                         // 关键：pointerInput 以 Unit 为 key，手势不会因 selected 变化而重启（旧实现每次
                         // onChange 都会重启检测、把正在进行的拖拽掐断，所以最多只画到第一格）。
                         // 因此这里改为每次手势开始时从 latestSelected / latestOnChange 读最新值。
@@ -2644,12 +1882,12 @@ private fun PeriodGrid(
                     }
             ) {
                 val w = size.width / 7f
-                val h = size.height / 11f
+                val h = size.height / 12f
                 val inset = minOf(1.dp.toPx(), w / 4f, h / 4f)
                 val cellSize = Size(w - 2 * inset, h - 2 * inset)
                 val radius = CornerRadius(3.dp.toPx())
                 val empty = th.divider.copy(alpha = 0.68f)
-                for (d in 1..7) for (p in 1..11) {
+                for (d in 1..7) for (p in 1..12) {
                     drawRoundRect(
                         color = if ((d to p) in selected) th.accent else empty,
                         topLeft = Offset(w * (d - 1) + inset, h * (p - 1) + inset),
@@ -2711,16 +1949,16 @@ fun EditCourseDialog(
 
     MacDialog(color = th.surface, onDismissRequest = onDismiss) { close ->
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            DialogHeader(th, "编辑课程", "✏️")
+            DialogHeader(th, "编辑课程", SheetGlyph.Edit)
             Spacer(Modifier.height(10.dp))
-            SettingField(th, "📚", name, { name = it }, "课程名", padded = false)
+            SettingField(th, SheetGlyph.Book, name, { name = it }, "课程名", padded = false)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SettingField(th, "👨🏫", teacher, { teacher = it }, "老师", padded = false, modifier = Modifier.weight(1f))
-                SettingField(th, "📍", location, { location = it }, "教室", padded = false, modifier = Modifier.weight(1f))
+                SettingField(th, SheetGlyph.Person, teacher, { teacher = it }, "老师", padded = false, modifier = Modifier.weight(1f))
+                SettingField(th, SheetGlyph.Place, location, { location = it }, "教室", padded = false, modifier = Modifier.weight(1f))
             }
             Spacer(Modifier.height(8.dp))
-            SettingField(th, "🎓", credit, { credit = it }, "学分（教务没抓到可自己填）", padded = false,
+            SettingField(th, SheetGlyph.School, credit, { credit = it }, "学分（教务没抓到可自己填）", padded = false,
                 modifier = Modifier.testTag("editCreditField"))
             Spacer(Modifier.height(12.dp))
             // 整周安排（实习/实验/课程设计）也能设具体时间：留空=保持整周（第 12 行横跨周一~周五）；
@@ -2756,7 +1994,7 @@ fun EditCourseDialog(
                 Spacer(Modifier.height(8.dp))
             }
             if (!thisWeekOnly) {
-                SettingField(th, "🗓️", weeksText, { weeksText = it }, "周次（如 1-16,18）", padded = false,
+                SettingField(th, SheetGlyph.Calendar, weeksText, { weeksText = it }, "周次（如 1-16,18）", padded = false,
                     modifier = Modifier.testTag("editWeeksField"))
                 if (weeks == null) {
                     Text("请输入 1–53 之间的周次，如 1-16,18", fontSize = 12.sp, color = dangerRed(th))
@@ -2836,7 +2074,7 @@ fun DeleteCourseDialog(
 
     MacDialog(color = th.surface, onDismissRequest = onDismiss) { close ->
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            DialogHeader(th, "删除课程", "🗑️")
+            DialogHeader(th, "删除课程", SheetGlyph.Delete)
             Spacer(Modifier.height(10.dp))
             Text(
                 "「${course.name}」", fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
@@ -2968,7 +2206,8 @@ fun SettingsDialog(
     partner: PartnerSchedule? = null,
     coupleOn: Boolean = false,
     onOpenCouple: () -> Unit = {},
-    onToggleCouple: (Boolean) -> Unit = {}
+    onToggleCouple: (Boolean) -> Unit = {},
+    onSaved: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var user by remember { mutableStateOf(Repository.user) }
@@ -2976,6 +2215,13 @@ fun SettingsDialog(
     var savePass by remember { mutableStateOf(Repository.savedPass) }
     var auto by remember { mutableStateOf(Repository.autoUpdate) }
     var url by remember { mutableStateOf(Repository.jwUrl) }
+    val savedArchiveUrl = remember { Repository.captureServerUrl }
+    val hasSavedArchiveToken = remember { Repository.captureServerToken.isNotEmpty() }
+    var archiveUrl by remember { mutableStateOf(savedArchiveUrl) }
+    var archiveToken by remember { mutableStateOf("") }
+    var archiveError by remember { mutableStateOf<String?>(null) }
+    var archiveExpanded by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
     var start by remember { mutableStateOf(schedule.termStartMonday) }
     var weekOverride by remember {
         mutableStateOf(Repository.weekOverride.takeIf { it > 0 }?.toString() ?: "")
@@ -3070,7 +2316,10 @@ fun SettingsDialog(
     }
 
     MaterialTheme(colorScheme = th.materialScheme()) {
-    MacDialog(color = th.surface, onDismissRequest = onDone) { close ->
+    MacDialog(color = th.surface, onDismissRequest = {
+        onDone()
+        if (saved) onSaved()
+    }, stretch = true) { close ->
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("设置", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = th.textPrimary,
@@ -3084,43 +2333,19 @@ fun SettingsDialog(
             ) {
                 item(key = "palette") {
                     Column {
-                        SectionTitle("色系", th.accent, "🎨")
+                        SectionTitle("色系", th.accent, SheetGlyph.Palette)
                         SettingsCard(th) {
-                            PaletteSwatchRow(
-                                th,
-                                selectedIndex = if (customHue in 0..359) -1 else paletteId,
-                                onSelect = { paletteId = it; customHue = -1 },
-                                onCustom = { if (customHue !in 0..359) customHue = 210 }
+                            ThemeColorPicker(
+                                th, paletteId, customHue,
+                                onThemeChange = { paletteId = it; customHue = -1 },
+                                onHueChange = { customHue = it }
                             )
-                            if (customHue in 0..359) {
-                                SettingsDivider(th)
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("色相", fontSize = 12.sp, color = th.textSecondary)
-                                    Spacer(Modifier.width(8.dp))
-                                    Slider(
-                                        value = customHue.toFloat(),
-                                        onValueChange = { customHue = it.toInt() },
-                                        valueRange = 0f..359f,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Box(
-                                        Modifier
-                                            .size(24.dp)
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .background(Color.hsl(customHue.toFloat(), 0.55f, 0.5f))
-                                    )
-                                }
-                            }
                         }
                     }
                 }
                 item(key = "appearance") {
                     Column {
-                        SectionTitle("外观", th.accent, "🌗")
+                        SectionTitle("外观", th.accent, SheetGlyph.Contrast)
                         SettingsCard(th) {
                             Column(Modifier.padding(14.dp)) {
                                 Text("主题模式", fontSize = 14.sp, color = th.textPrimary)
@@ -3133,17 +2358,17 @@ fun SettingsDialog(
                                 )
                             }
                             SettingsDivider(th)
-                            SettingsSwitchRow(th, "🌓", SETTING_TINTS[4], "反色", invert, { invert = it },
+                            SettingsSwitchRow(th, SheetGlyph.Contrast, SETTING_TINTS[4], "反色", invert, { invert = it },
                                 subtitle = "在当前模式上翻转明暗")
                             SettingsDivider(th)
-                            SettingsSwitchRow(th, "👀", SETTING_TINTS[1], "显示非本周课程", showOther, { showOther = it },
+                            SettingsSwitchRow(th, SheetGlyph.Visible, SETTING_TINTS[1], "显示非本周课程", showOther, { showOther = it },
                                 subtitle = "其他周的课半透明显示")
                         }
                     }
                 }
                 item(key = "weekStart") {
                     Column {
-                        SectionTitle("一周起点", th.accent, "📅")
+                        SectionTitle("一周起点", th.accent, SheetGlyph.Calendar)
                         SettingsCard(th) {
                             Column(Modifier.padding(14.dp)) {
                                 Text("每周从哪天开始", fontSize = 14.sp, color = th.textPrimary)
@@ -3160,30 +2385,30 @@ fun SettingsDialog(
                 }
                 item(key = "account") {
                     Column {
-                        SectionTitle("账号与导入", th.accent, "👤")
+                        SectionTitle("账号与导入", th.accent, SheetGlyph.Person)
                         SettingsCard(th) {
-                            SettingField(th, "🆔", user, { user = it }, "学号 / 账号")
+                            SettingField(th, SheetGlyph.Account, user, { user = it }, "学号 / 账号")
                             SettingsDivider(th)
-                            SettingField(th, "🔑", pass, { pass = it },
+                            SettingField(th, SheetGlyph.Lock, pass, { pass = it },
                                 if (savePass) "密码（已保存，留空不改）" else "密码",
                                 keyboardType = androidx.compose.ui.text.input.KeyboardType.Password)
                             SettingsDivider(th)
-                            SettingField(th, "🔗", url, { url = it }, "教务网址（默认课表页，可改）")
+                            SettingField(th, SheetGlyph.Link, url, { url = it }, "教务网址（默认课表页，可改）")
                             SettingsDivider(th)
-                            SettingsSwitchRow(th, "💾", SETTING_TINTS[0], "保存密码", savePass, { savePass = it },
+                            SettingsSwitchRow(th, SheetGlyph.Lock, SETTING_TINTS[0], "保存密码", savePass, { savePass = it },
                                 subtitle = "仅存本机，不上传")
                             SettingsDivider(th)
-                            SettingsSwitchRow(th, "🔄", SETTING_TINTS[2], "打开时自动更新", auto, { auto = it },
+                            SettingsSwitchRow(th, SheetGlyph.Refresh, SETTING_TINTS[2], "打开时自动更新", auto, { auto = it },
                                 subtitle = "每次启动同步教务最新课表")
                         }
                     }
                 }
                 item(key = "couple") {
                     Column {
-                        SectionTitle("情侣课表", th.accent, "❤️")
+                        SectionTitle("情侣课表", th.accent, SheetGlyph.Heart)
                         SettingsCard(th) {
                             SettingsRow(
-                                th, "💌", PARTNER_TINT,
+                                th, SheetGlyph.Mail, PARTNER_TINT,
                                 if (partner != null) "已绑定：${partner.name}" else "绑定 TA 的课表",
                                 subtitle = if (partner != null)
                                     "${partner.courses.size} 门课 · 点此查看/更新/解除绑定"
@@ -3194,20 +2419,60 @@ fun SettingsDialog(
                             if (partner != null) {
                                 SettingsDivider(th)
                                 SettingsSwitchRow(
-                                    th, "👀", PARTNER_TINT, "在课表中显示 TA 的课",
+                                    th, SheetGlyph.Visible, PARTNER_TINT, "在课表中显示 TA 的课",
                                     coupleOn, onToggleCouple,
-                                    subtitle = "粉色卡片 = TA 的课；同时段时上下显示"
+                                    subtitle = "粉色卡片是 TA 的课，重合时点爱心展开"
                                 )
+                            }
+                        }
+                    }
+                }
+                item(key = "archive") {
+                    Column {
+                        SectionTitle("课表归档", th.accent, SheetGlyph.Share)
+                        SettingsCard(th) {
+                            SettingsRow(
+                                th, SheetGlyph.Lock, SETTING_TINTS[2], "归档服务器",
+                                subtitle = if (archiveUrl.isBlank()) "可选，默认保存在本机"
+                                    else "归档课程、教师、学分、教室、周次和节次",
+                                onClick = { archiveExpanded = !archiveExpanded }
+                            ) {
+                                SheetIcon(
+                                    if (archiveExpanded) SheetGlyph.ExpandLess else SheetGlyph.ExpandMore,
+                                    th.textSecondary
+                                )
+                            }
+                            AnimatedVisibility(
+                                visible = archiveExpanded,
+                                enter = expandVertically(tween(140)),
+                                exit = shrinkVertically(tween(110))
+                            ) {
+                                Column {
+                                    SettingsDivider(th)
+                                    SettingField(
+                                        th, SheetGlyph.Link, archiveUrl,
+                                        { archiveUrl = it; archiveError = null },
+                                        "服务器地址（HTTPS）",
+                                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri
+                                    )
+                                    SettingField(
+                                        th, SheetGlyph.Lock, archiveToken,
+                                        { archiveToken = it; archiveError = null },
+                                        if (archiveUrl.trim().trimEnd('/') == savedArchiveUrl && hasSavedArchiveToken)
+                                            "访问令牌（留空保持原值）" else "访问令牌",
+                                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Password
+                                    )
+                                }
                             }
                         }
                     }
                 }
                 item(key = "background") {
                     Column {
-                        SectionTitle("背景图片", th.accent, "🖼️")
+                        SectionTitle("背景图片", th.accent, SheetGlyph.Photo)
                         SettingsCard(th) {
                             SettingsRow(
-                                th, "🖼️", SETTING_TINTS[5], "自定义背景",
+                                th, SheetGlyph.Photo, SETTING_TINTS[5], "自定义背景",
                                 subtitle = if (th.scene != ThemeScene.Plain && bgUri.isNotEmpty())
                                     "清除图片后可看到${PALETTE_NAMES[paletteId]}背景" else "选择本机图片作为课表背景"
                             ) {
@@ -3232,22 +2497,28 @@ fun SettingsDialog(
                                     }
                                 }
                             }
-                            if (bgUri.isNotEmpty()) {
-                                SettingsDivider(th)
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("遮罩强度", fontSize = 12.sp, color = th.textSecondary)
-                                    Spacer(Modifier.width(8.dp))
-                                    Slider(
-                                        value = bgDim.toFloat(),
-                                        onValueChange = { bgDim = it.toInt() },
-                                        valueRange = 0f..100f,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Text("$bgDim%", fontSize = 12.sp, color = th.textSecondary)
+                            AnimatedVisibility(
+                                visible = bgUri.isNotEmpty(),
+                                enter = expandVertically(tween(140)),
+                                exit = shrinkVertically(tween(110))
+                            ) {
+                                Column {
+                                    SettingsDivider(th)
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("遮罩强度", fontSize = 12.sp, color = th.textSecondary)
+                                        Spacer(Modifier.width(8.dp))
+                                        Slider(
+                                            value = bgDim.toFloat(),
+                                            onValueChange = { bgDim = it.toInt() },
+                                            valueRange = 0f..100f,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text("$bgDim%", fontSize = 12.sp, color = th.textSecondary)
+                                    }
                                 }
                             }
                         }
@@ -3255,19 +2526,19 @@ fun SettingsDialog(
                 }
                 item(key = "update") {
                     Column {
-                        SectionTitle("更新", th.accent, "🔄")
+                        SectionTitle("更新", th.accent, SheetGlyph.Refresh)
                         SettingsCard(th) {
-                            SettingsSwitchRow(th, "🔔", SETTING_TINTS[2], "自动检查新版本", checkUp, { checkUp = it },
+                            SettingsSwitchRow(th, SheetGlyph.Notification, SETTING_TINTS[2], "自动检查新版本", checkUp, { checkUp = it },
                                 subtitle = "打开时后台访问 GitHub")
                             SettingsDivider(th)
                             // 手动检查：到 GitHub 搜索最新 Release，有新版直接给下载入口
                             SettingsRow(
-                                th, "⬇️", SETTING_TINTS[0], "立即检查更新",
+                                th, SheetGlyph.Download, SETTING_TINTS[0], "立即检查更新",
                                 subtitle = when (checkResult?.firstOrNull()) {
-                                    "LATEST" -> "✓ 已是最新版本 v${MainActivity.currentVersionName(context)}"
+                                    "LATEST" -> "已是最新版本 v${MainActivity.currentVersionName(context)}"
                                     "FAIL" -> "检查失败（连不上 GitHub，稍后再试）"
                                     null -> null
-                                    else -> "⬇️ 发现新版本 v${checkResult!![0]}，点此下载"
+                                    else -> "发现新版本 v${checkResult!![0]}，点此下载"
                                 },
                                 onClick = {
                                     if (checking) return@SettingsRow
@@ -3294,15 +2565,21 @@ fun SettingsDialog(
                                     SettingsChevron(th)
                                 }
                             }
+                            SettingsDivider(th)
+                            SettingsRow(
+                                th, SheetGlyph.Link, SETTING_TINTS[0], "下载网站",
+                                subtitle = MainActivity.SITE_URL,
+                                onClick = { openUrl(context, MainActivity.SITE_URL) }
+                            ) { SettingsChevron(th) }
                         }
                     }
                 }
                 item(key = "term") {
                     Column {
-                        SectionTitle("学期", th.accent, "🗓️")
+                        SectionTitle("学期", th.accent, SheetGlyph.Calendar)
                         SettingsCard(th) {
                             SettingsRow(
-                                th, "📆", SETTING_TINTS[3], "第一周周一", subtitle = start,
+                                th, SheetGlyph.Calendar, SETTING_TINTS[3], "第一周周一", subtitle = start,
                                 onClick = {
                                     val cal = Calendar.getInstance()
                                     DatePickerDialog(context, { _, y, m, d ->
@@ -3313,7 +2590,7 @@ fun SettingsDialog(
                             ) { SettingsChevron(th) }
                             SettingsDivider(th)
                             SettingField(
-                                th, "🔢", weekOverride,
+                                th, SheetGlyph.Calendar, weekOverride,
                                 { weekOverride = it.filter { ch -> ch.isDigit() }.take(2) },
                                 "手动指定当前周（留空 = 自动）",
                                 keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
@@ -3323,10 +2600,10 @@ fun SettingsDialog(
                 }
                 item(key = "export") {
                     Column {
-                        SectionTitle("导出", th.accent, "📤")
+                        SectionTitle("导出", th.accent, SheetGlyph.Share)
                         SettingsCard(th) {
                             SettingsRow(
-                                th, "📤", SETTING_TINTS[5], "导出 Excel 课表",
+                                th, SheetGlyph.Share, SETTING_TINTS[5], "导出 Excel 课表",
                                 subtitle = "横轴星期、纵轴节次的课程表 + 一门课一行的课程清单（老师/教室/节次/周次/学分/备忘录都在；教务没给的显示「——」，可在 Excel 里自己补）",
                                 onClick = {
                                     exportLauncher.launch(ExcelExport.suggestedFileName(Repository.loadSchedule()))
@@ -3334,13 +2611,13 @@ fun SettingsDialog(
                             ) { SettingsChevron(th) }
                             SettingsDivider(th)
                             SettingsRow(
-                                th, "📤", SETTING_TINTS[3], "分享课表 Excel 给好友",
+                                th, SheetGlyph.Share, SETTING_TINTS[3], "分享课表 Excel 给好友",
                                 subtitle = "生成 .xlsx 后立刻弹出分享面板，直接选 QQ / 微信 / 邮件发给同学，不用自己挑保存位置",
                                 onClick = { shareExcelNow() }
                             ) { SettingsChevron(th) }
                             SettingsDivider(th)
                             SettingsRow(
-                                th, "📆", SETTING_TINTS[2], "导出日历 ICS",
+                                th, SheetGlyph.Calendar, SETTING_TINTS[2], "导出日历 ICS",
                                 subtitle = "按周次和三校区作息展开成日历事件，导入系统日历后自动按周显示上课时间（整周实习无具体时刻，不含）",
                                 onClick = {
                                     icsExportLauncher.launch(IcsExport.suggestedFileName(Repository.loadSchedule()))
@@ -3351,10 +2628,10 @@ fun SettingsDialog(
                 }
                 item(key = "about") {
                     Column {
-                        SectionTitle("关于", th.accent, "ℹ️")
+                        SectionTitle("关于", th.accent, SheetGlyph.Info)
                         SettingsCard(th) {
                             // 更新公告：拉最新 Release 的公告正文（与自动弹窗共用一套内容）
-                            SettingsRow(th, "📢", SETTING_TINTS[1], "更新公告",
+                            SettingsRow(th, SheetGlyph.Notification, SETTING_TINTS[1], "更新公告",
                                 subtitle = if (annLoading) "获取中…" else "看看最新版本更新了什么",
                                 onClick = {
                                     if (annLoading) return@SettingsRow
@@ -3371,25 +2648,43 @@ fun SettingsDialog(
                                 }
                             ) { SettingsChevron(th) }
                             SettingsDivider(th)
-                            SettingsRow(th, "📖", SETTING_TINTS[4], "使用教程",
+                            SettingsRow(th, SheetGlyph.Book, SETTING_TINTS[4], "使用教程",
                                 subtitle = "看看怎么用、怎么自动更新",
                                 onClick = { onShowTutorial() }) { SettingsChevron(th) }
                             SettingsDivider(th)
-                            SettingsRow(th, "🐙", SETTING_TINTS[0], "GitHub",
+                            SettingsRow(th, SheetGlyph.Link, SETTING_TINTS[0], "GitHub",
                                 subtitle = "github.com/${MainActivity.GITHUB_USER}",
                                 onClick = { openUrl(context, MainActivity.GITHUB_URL) }) { SettingsChevron(th) }
                             SettingsDivider(th)
-                            SettingsRow(th, "📦", SETTING_TINTS[5], "版本",
+                            SettingsRow(th, SheetGlyph.Info, SETTING_TINTS[5], "版本",
                                 subtitle = "南林课程表 v${MainActivity.currentVersionName(context)}")
                         }
                     }
                 }
             }
             Spacer(Modifier.height(10.dp))
+            archiveError?.let { Text(it, color = dangerRed(th), fontSize = 12.sp) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = close) { Text("取消", color = th.textSecondary) }
                 Spacer(Modifier.width(4.dp))
                 Button(onClick = {
+                    val normalizedArchive = if (archiveUrl.isBlank()) ""
+                        else ScheduleArchive.normalizeServerUrl(archiveUrl)
+                    val token = archiveToken.trim().ifEmpty {
+                        if (normalizedArchive == savedArchiveUrl) Repository.captureServerToken else ""
+                    }
+                    archiveError = when {
+                        normalizedArchive == null -> "请输入有效的归档服务器地址（HTTPS）"
+                        normalizedArchive.isNotEmpty() && token.isEmpty() -> "请输入归档访问令牌"
+                        normalizedArchive.isNotEmpty() && token.any { it !in '!'..'~' } ->
+                            "归档访问令牌不能包含空格或特殊字符"
+                        else -> null
+                    }
+                    if (archiveError != null) {
+                        archiveExpanded = true
+                        return@Button
+                    }
+                    Repository.setCaptureServer(normalizedArchive.orEmpty(), if (normalizedArchive.isNullOrEmpty()) "" else token)
                     Repository.user = user
                     if (pass.isNotEmpty()) {
                         Repository.pass = pass
@@ -3411,6 +2706,7 @@ fun SettingsDialog(
                     Repository.backgroundImageUri = bgUri
                     Repository.backgroundDim = bgDim
                     Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
+                    saved = true
                     close()
                 }) { Text("保存") }
             }
@@ -3452,13 +2748,13 @@ private fun textExportLauncher(
     }
 
 /** 详情弹窗的信息行：图标 + 标签 + 值 */@Composable
-fun InfoRow(icon: String, label: String, value: String, th: AppColors) {
+fun InfoRow(icon: SheetGlyph, label: String, value: String, th: AppColors) {
     if (value.isEmpty()) return
     Row(
         Modifier.fillMaxWidth().padding(vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(icon, fontSize = 13.sp)
+        SheetIcon(icon, th.textSecondary, 15.dp)
         Spacer(Modifier.width(8.dp))
         Text(label, fontSize = 11.sp, color = th.textSecondary, modifier = Modifier.width(38.dp))
         Text(
@@ -3480,7 +2776,7 @@ fun PeriodRows(sel: Course, sameName: List<Course>, campus: String, th: AppColor
         Modifier.fillMaxWidth().padding(vertical = 3.dp),
         verticalAlignment = Alignment.Top
     ) {
-        Text("⏰", fontSize = 13.sp)
+        SheetIcon(SheetGlyph.Clock, th.textSecondary, 15.dp)
         Spacer(Modifier.width(8.dp))
         Text(
             "节次", fontSize = 11.sp, color = th.textSecondary,
@@ -3526,7 +2822,7 @@ fun TutorialDialog(th: AppColors, onDone: () -> Unit) {
         onDone()
     }) { close ->
         Column(Modifier.fillMaxWidth()) {
-            DialogHeader(th, "使用教程", "📖")
+            DialogHeader(th, "使用教程", SheetGlyph.Book)
             Spacer(Modifier.height(2.dp))
             Text(
                 "GitHub：github.com/${MainActivity.GITHUB_USER}",

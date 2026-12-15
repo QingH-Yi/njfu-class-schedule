@@ -137,13 +137,13 @@ class CoupleFlowRobolectricTest {
         // 关闭弹窗，网格里出现 TA 的课
         rule.onAllNodesWithText("完成")[0].performClick()
         rule.waitForIdle()
-        assertTrue("网格里应显示 TA 的课", hasText("❤️ 线性代数"))
+        assertTrue("网格里应显示 TA 的课", hasText("线性代数"))
         assertTrue("应出现图例条", hasText("情侣课表 · 粉色是 小美 的课"))
 
         // 爱心按钮关闭叠加
         rule.onNodeWithTag("coupleButton").performClick()
         rule.waitForIdle()
-        assertFalse("关闭后不显示 TA 的课", hasText("❤️ 线性代数"))
+        assertFalse("关闭后不显示 TA 的课", hasText("线性代数"))
         assertTrue("自己的课不受影响", hasText("数据挖掘"))
     }
 
@@ -170,7 +170,7 @@ class CoupleFlowRobolectricTest {
         Repository.coupleView = true
         rule.setContent { ScheduleApp(mutableStateOf(0)) }
         rule.waitForIdle()
-        assertTrue("初始应显示 TA 的课", hasText("❤️ 线性代数"))
+        assertTrue("初始应显示 TA 的课", hasText("线性代数"))
 
         rule.onNodeWithTag("coupleButton").performClick()  // 已绑定 → 这是开关
         rule.waitForIdle()
@@ -199,7 +199,7 @@ class CoupleFlowRobolectricTest {
 
         rule.onAllNodesWithText("完成")[0].performClick()
         rule.waitForIdle()
-        assertFalse("网格里不再有 TA 的课", hasText("❤️ 线性代数"))
+        assertFalse("网格里不再有 TA 的课", hasText("线性代数"))
         assertFalse("图例条消失", hasText("情侣课表 · 粉色是 小美 的课"))
     }
 
@@ -299,8 +299,8 @@ class CoupleFlowRobolectricTest {
         rule.onNodeWithContentDescription("切换课表/列表视图").performClick()
         rule.waitForIdle()
         assertTrue("列表里应显示自己的课", hasText("数据挖掘"))
-        assertTrue("列表里应显示 TA 的课", hasText("❤️ 线性代数"))
-        assertTrue("列表里应有 TA 的分组标题", hasText("❤️ 小美 的课"))
+        assertTrue("列表里应显示 TA 的课", hasText("线性代数"))
+        assertTrue("列表里应有 TA 的分组标题", hasText("小美 的课"))
     }
 
     @Test
@@ -330,14 +330,14 @@ class CoupleFlowRobolectricTest {
         rule.waitForIdle()
 
         // 列表是全学期总览：两门都在，但非本周的会标出实际周次
-        assertTrue("本周的课在列表里", hasText("❤️ 本周的课"))
+        assertTrue("本周的课在列表里", hasText("本周的课"))
         // LazyColumn 只组合可见项，周四那门在屏外，先滚到它再断言
         // （本类的 hasText(String) 辅助函数遮蔽了 Compose 的同名 matcher，这里写全限定名）
         rule.onNode(hasScrollAction()).performScrollToNode(
-            androidx.compose.ui.test.hasText("❤️ 第十二周的课")
+            androidx.compose.ui.test.hasText("第十二周的课")
         )
         rule.waitForIdle()
-        assertTrue("非本周的课也在列表里（总览不隐藏）", hasText("❤️ 第十二周的课"))
+        assertTrue("非本周的课也在列表里（总览不隐藏）", hasText("第十二周的课"))
         assertTrue("非本周应标注周次", hasText("非本周 · 12周"))
         // 本周的那门不该被标"非本周"
         assertFalse("本周的课不该被标非本周", hasText("非本周 · 1-16周"))
@@ -403,12 +403,12 @@ class CoupleFlowRobolectricTest {
         rule.setContent { ScheduleApp(mutableStateOf(0)) }
         rule.waitForIdle()
 
-        assertFalse("第 7 周不该显示第 9 周的课", hasText("❤️ 仅第九周"))
+        assertFalse("第 7 周不该显示第 9 周的课", hasText("仅第九周"))
         rule.onNodeWithTag("weekPager").performTouchInput { swipeLeft() }
         rule.waitForIdle()
         rule.onNodeWithTag("weekPager").performTouchInput { swipeLeft() }
         rule.waitForIdle()
-        assertTrue("翻到第 9 周应显示", hasText("❤️ 仅第九周"))
+        assertTrue("翻到第 9 周应显示", hasText("仅第九周"))
     }
 
     @Test
@@ -430,6 +430,6 @@ class CoupleFlowRobolectricTest {
         Repository.coupleView = true
         rule.setContent { ScheduleApp(mutableStateOf(0)) }
         rule.waitForIdle()
-        assertFalse("不在 TA 学期范围内的周次不显示其课程", hasText("❤️ 未来课"))
+        assertFalse("不在 TA 学期范围内的周次不显示其课程", hasText("未来课"))
     }
 }

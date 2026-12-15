@@ -66,7 +66,7 @@ object Repository {
                 val r = arr.optJSONObject(i) ?: continue
                 val name = jStr(r, "name").trim()
                 if (name.isEmpty()) continue
-                val start = r.optInt("startPeriod", 1).coerceIn(1, 11)
+                val start = r.optInt("startPeriod", 1).coerceIn(1, 12)
                 val id0 = jStr(r, "id").ifBlank { UUID.randomUUID().toString().take(8) }
                 add(
                     Course(
@@ -76,7 +76,7 @@ object Repository {
                         location = jStr(r, "location"),
                         day = r.optInt("day", 0).coerceIn(0, 7),
                         startPeriod = start,
-                        endPeriod = r.optInt("endPeriod", start).coerceIn(1, 11).coerceAtLeast(start),
+                        endPeriod = r.optInt("endPeriod", start).coerceIn(start, 12),
                         weeks = r.optJSONArray("weeks")?.let { w ->
                             (0 until w.length()).mapNotNull { k ->
                                 val v = w.optInt(k, -1)
@@ -171,7 +171,8 @@ object Repository {
                     }.map { it.teacher }.distinct().singleOrNull() ?: c.teacher
                 } else c.teacher,
                 note = old?.note ?: saved?.first?.ifEmpty { null } ?: c.note,
-                credit = old?.credit ?: saved?.second?.ifEmpty { null } ?: c.credit
+                credit = old?.takeIf { it.edited }?.credit?.ifBlank { null }
+                    ?: c.credit ?: old?.credit ?: saved?.second?.ifEmpty { null }
             )
         }
         if (keepEdited) {
@@ -223,7 +224,7 @@ object Repository {
      */
     private fun normSlots(slots: List<Triple<Int, Int, Int>>): List<Triple<Int, Int, Int>> =
         slots.map {
-            Triple(it.first.coerceIn(1, 7), minOf(it.second, it.third).coerceIn(1, 11), maxOf(it.second, it.third).coerceIn(1, 11))
+            Triple(it.first.coerceIn(1, 7), minOf(it.second, it.third).coerceIn(1, 12), maxOf(it.second, it.third).coerceIn(1, 12))
         }.distinct()
 
     // 空周次表示全学期。拆出单周后保留原字段，并标记为手动修改以防重抓覆盖。
@@ -467,74 +468,40 @@ object Repository {
     fun mergeCreditsRounds(rounds: List<Map<String, String>>): Map<String, String> =
         mergeCreditRounds(rounds)
 
-    /** 测试专用：不落盘地把学分按课名并进一份课表（生产路径走 applyCredits） */
-    fun applyCreditsForTest(credits: Map<String, String>, cur: Schedule): List<Course> {
-        if (credits.isEmpty()) return cur.courses
-        val norm = { s: String -> s.replace(" ", "").replace("\u00A0", "") }
-        val tail = Regex("[（(][^（()）]*[)）]\\s*$")
-        val byNorm = HashMap<String, String>()
-        for ((name, v) in credits) {
-            var n = name
-            byNorm.putIfAbsent(norm(n), v)
-            while (true) {
-                val m = tail.find(n) ?: break
-                n = n.substring(0, m.range.first).trim()
-                if (n.isEmpty()) break
-                byNorm.putIfAbsent(norm(n), v)
-            }
-        }
-        return cur.courses.map { c ->
-            var v = byNorm[norm(c.name)]
-            if (v == null) {
-                var n2 = c.name
-                while (v == null) {
-                    val m = tail.find(n2) ?: break
-                    n2 = n2.substring(0, m.range.first).trim()
-                    if (n2.isEmpty()) break
-                    v = byNorm[norm(n2)]
-                }
-            }
-            if (v != null && v.isNotEmpty()) c.copy(credit = v) else c
-        }
-    }
+    fun applyCreditsForTest(credits: Map<String, String>, cur: Schedule): List<Course> =
+        assignCredits(credits, cur.courses).first
 
     /** 把爬到的学分按课名写入课表，返回写入条数。
      *  课名匹配：先精确（去空格），再把 loadkb 课名尾部的分组括号逐层剥掉兜底
      *  （如「体育(5)（舞龙）」可匹配课表里的「体育(5)」「体育」） */
     fun applyCredits(credits: Map<String, String>): Int {
-        if (credits.isEmpty()) return 0
         val cur = loadSchedule()
-        val norm = { s: String -> s.replace(" ", "").replace("\u00A0", "") }
-        val tail = Regex("[（(][^（()）]*[)）]\\s*$")
-        val byNorm = HashMap<String, String>()
-        for ((name, v) in credits) {
-            var cur = name
-            byNorm.putIfAbsent(norm(cur), v)
-            while (true) {
-                val m = tail.find(cur) ?: break
-                cur = cur.substring(0, m.range.first).trim()
-                if (cur.isEmpty()) break
-                byNorm.putIfAbsent(norm(cur), v)
-            }
-        }
-        var n = 0
-        val list = cur.courses.map { c ->
-            var v = byNorm[norm(c.name)]
-            if (v == null) {
-                // 课名尾部分组括号两边可能全角/半角不一致（课表"(分组01)" vs 学分页"（分组01）"）：
-                // 逐层剥掉课名尾部的括号段再匹配（学分页侧已做过同样的剥层）
-                var cur2 = c.name
-                while (v == null) {
-                    val mm = tail.find(cur2) ?: break
-                    cur2 = cur2.substring(0, mm.range.first).trim()
-                    if (cur2.isEmpty()) break
-                    v = byNorm[norm(cur2)]
-                }
-            }
-            if (v != null && v.isNotEmpty()) { n++; c.copy(credit = v) } else c
-        }
+        val (list, n) = assignCredits(credits, cur.courses)
         if (n > 0) saveSchedule(cur.copy(courses = list))
         return n
+    }
+
+    internal fun assignCredits(credits: Map<String, String>, courses: List<Course>): Pair<List<Course>, Int> {
+        if (credits.isEmpty()) return courses to 0
+        fun normalized(name: String) = name.replace('（', '(').replace('）', ')').filterNot(Char::isWhitespace)
+        val suffix = Regex("\\([^()]*\\)$")
+        fun variants(name: String) = generateSequence(normalized(name)) { value ->
+            suffix.find(value)?.let { value.substring(0, it.range.first) }?.ifBlank { null }
+        }
+        val exact = HashMap<String, MutableSet<String>>()
+        val fallback = HashMap<String, MutableSet<String>>()
+        for ((name, credit) in credits) {
+            if (credit.toBigDecimalOrNull() == null) continue
+            exact.getOrPut(normalized(name)) { linkedSetOf() }.add(credit)
+            variants(name).forEach { fallback.getOrPut(it) { linkedSetOf() }.add(credit) }
+        }
+        var assigned = 0
+        val list = courses.map { course ->
+            val value = exact[normalized(course.name)] ?: variants(course.name).firstNotNullOfOrNull { fallback[it] }
+            val credit = value?.singleOrNull()
+            if (credit == null) course else course.copy(credit = credit).also { assigned++ }
+        }
+        return list to assigned
     }
 
     // ---- 账号 ----
@@ -550,6 +517,13 @@ object Repository {
     var autoUpdate: Boolean
         get() = sp.getBoolean(K_AUTO, false)   // 默认关闭（用户要求）
         set(v) { sp.edit().putBoolean(K_AUTO, v).apply() }
+
+    val captureServerUrl: String get() = sp.getString("captureServerUrl", "").orEmpty()
+    val captureServerToken: String get() = sp.getString("captureServerToken", "").orEmpty()
+
+    fun setCaptureServer(url: String, token: String) {
+        sp.edit().putString("captureServerUrl", url).putString("captureServerToken", token).apply()
+    }
 
     /** 手动指定的当前教学周，0 = 自动按日期推算 */
     var weekOverride: Int

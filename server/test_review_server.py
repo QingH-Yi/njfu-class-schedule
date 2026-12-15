@@ -5,11 +5,15 @@
 """
 
 import hashlib
+import http.client
+import json
 import os
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
+from unittest.mock import patch
 
 _tmp = tempfile.mkdtemp(prefix="njfu-vote-test-")
 os.environ["DB_PATH"] = os.path.join(_tmp, "t.db")
@@ -223,6 +227,60 @@ class Voting(Base):
         self.assertEqual(len(h), 64)
         self.assertNotIn(dev(1), h)
         self.assertEqual(h, hashlib.sha256(dev(1).encode()).hexdigest())
+
+
+class ScheduleCapture(Base):
+    def test_capture_route_requires_token_and_saves_normalized_rows(self):
+        fixture = {
+            "id": dev(2),
+            "capturedAt": 1797392000000,
+            "term": "2026-2027-1",
+            "unmappedCells": 0,
+            "rows": [{
+                "course": "示例课程", "teacher": "甲老师,乙老师", "credit": "2.5",
+                "room": "四号楼 4512", "day": 2, "weeks": [8, 4, 8],
+                "startPeriod": 11, "endPeriod": 12, "missing": [],
+            }],
+        }
+        server = srv.ThreadingHTTPServer(("127.0.0.1", 0), srv.Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            def post(token, data):
+                conn = http.client.HTTPConnection(*server.server_address, timeout=3)
+                try:
+                    conn.request("POST", "/api/captures", json.dumps(data), {
+                        "Content-Type": "application/json", "Authorization": f"Bearer {token}",
+                    })
+                    response = conn.getresponse()
+                    response.read()
+                    return response.status
+                finally:
+                    conn.close()
+
+            with patch.object(srv, "CAPTURE_TOKEN", ""):
+                self.assertEqual(404, post("fixture-token", fixture))
+            with patch.object(srv, "CAPTURE_TOKEN", "fixture-token"):
+                self.assertEqual(401, post("wrong", fixture))
+                invalid = {**fixture, "rows": fixture["rows"] + [{**fixture["rows"][0], "endPeriod": 13}]}
+                self.assertEqual(400, post("fixture-token", invalid))
+                with srv.db() as conn:
+                    self.assertEqual(0, conn.execute("SELECT COUNT(*) FROM captures").fetchone()[0])
+                self.assertEqual(200, post("fixture-token", fixture))
+                self.assertEqual(200, post("fixture-token", fixture))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        with srv.db() as conn:
+            rows = conn.execute(
+                "SELECT course, teacher, credit, room, week_numbers, start_period, end_period FROM schedule_rows"
+            ).fetchall()
+        self.assertEqual(
+            [("示例课程", "甲老师,乙老师", "2.5", "四号楼 4512", "4,8", 11, 12)],
+            [tuple(row) for row in rows],
+        )
 
 
 if __name__ == "__main__":

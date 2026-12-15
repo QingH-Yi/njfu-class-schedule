@@ -11,7 +11,7 @@ import java.util.zip.ZipOutputStream
  * 因此 JVM 单测可以直接验证产物。
  *
  * 两个工作表：
- *  ①「课程表」：横轴星期（周一~周日）、纵轴节次（1~11 + 时间）的经典网格；
+ *  ①「课程表」：横轴星期（周一~周日）、纵轴节次和时间的经典网格；
  *    格子里从上到下是 课程名 / 老师 / 教室，同名同时段（单双周等）的课竖着排在同一格。
  *  ②「课程清单」：一门课一行，列 = 课程名称/老师/教室/星期/节次/周次/学分/备注/类别，
  *    一门课的全部信息一个不少；教务里没有的老师/学分填「——」（不编造，用户可自行补）。
@@ -47,11 +47,12 @@ object ExcelExport {
 
     // ---- 表格内容（独立成纯函数，方便单测） ----
 
-    /** 「课程表」网格：11 行 × (节次+时间+7天) 列 */
+    /** 「课程表」网格：至少 11 个节次，包含时间和每天的课程。 */
     fun gridRows(schedule: Schedule, times: Map<Int, Pair<String, String>>): List<List<String>> {
         val rows = mutableListOf<List<String>>()
         rows.add(listOf("节次", "时间") + (1..7).map { dayName(it) })
-        for (p in 1..11) {
+        val lastPeriod = if (schedule.courses.any { it.day in 1..7 && it.endPeriod == 12 }) 12 else 11
+        for (p in 1..lastPeriod) {
             val t = times[p]
             val row = mutableListOf("$p", if (t != null) "${t.first}-${t.second}" else "")
             for (d in 1..7) {

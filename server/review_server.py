@@ -24,6 +24,7 @@
 """
 
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -35,6 +36,8 @@ from urllib.parse import urlparse, parse_qs
 
 PORT = int(os.environ.get("PORT", "8787"))
 DB_PATH = os.environ.get("DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "reviews.db"))
+CAPTURE_TOKEN = os.environ.get("CAPTURE_TOKEN", "")
+MAX_CAPTURE_BYTES = 512 * 1024
 
 MAX_NAME = 60
 MAX_TEACHER = 40
@@ -73,6 +76,28 @@ def init_db():
             CREATE TABLE IF NOT EXISTS meta (
                 key   TEXT PRIMARY KEY,
                 value TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS captures (
+                id TEXT PRIMARY KEY,
+                captured_at INTEGER NOT NULL,
+                term TEXT NOT NULL,
+                unmapped_cells INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS schedule_rows (
+                capture_id TEXT NOT NULL REFERENCES captures(id),
+                line INTEGER NOT NULL,
+                course TEXT NOT NULL,
+                teacher TEXT NOT NULL,
+                credit TEXT,
+                room TEXT NOT NULL,
+                day INTEGER NOT NULL,
+                week_numbers TEXT NOT NULL,
+                start_period INTEGER NOT NULL,
+                end_period INTEGER NOT NULL,
+                missing_fields TEXT NOT NULL,
+                PRIMARY KEY (capture_id, line)
             );
             """
         )
@@ -142,6 +167,68 @@ def tally(c, course: str, teacher: str) -> dict:
     }
 
 
+def save_capture(body: dict) -> bool:
+    """核对入库结构后按批次一次写入。相同 ID 重发时沿用已成功写入的批次。"""
+    if not isinstance(body, dict):
+        return False
+    capture_id = body.get("id")
+    created = body.get("capturedAt")
+    term = body.get("term")
+    unmapped = body.get("unmappedCells")
+    courses = body.get("rows")
+    if (
+        not isinstance(capture_id, str) or not DEVICE_RE.fullmatch(capture_id)
+        or type(created) is not int or not 0 < created < 10**14
+        or not isinstance(term, str) or len(term) > 60
+        or type(unmapped) is not int or not 0 <= unmapped <= 2000
+        or not isinstance(courses, list) or not 0 < len(courses) <= 1000
+    ):
+        return False
+
+    lines = []
+    for index, row in enumerate(courses, 1):
+        if not isinstance(row, dict):
+            return False
+        course = row.get("course")
+        teacher = row.get("teacher")
+        credit = row.get("credit")
+        room = row.get("room")
+        day = row.get("day")
+        start = row.get("startPeriod")
+        end = row.get("endPeriod")
+        weeks = row.get("weeks")
+        missing = row.get("missing")
+        if (
+            not all(isinstance(s, str) and len(s) <= 500 for s in (course, teacher, room))
+            or not course.strip()
+            or (credit is not None and (not isinstance(credit, str) or not re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,4})?", credit)))
+            or type(day) is not int or not 0 <= day <= 7
+            or type(start) is not int or type(end) is not int or not 1 <= start <= end <= 12
+            or not isinstance(weeks, list) or len(weeks) > 53
+            or any(type(week) is not int or not 1 <= week <= 53 for week in weeks)
+            or not isinstance(missing, list) or len(missing) > 6
+            or any(field not in ("课程", "课名", "教师", "学分", "教室", "周次", "节次") for field in missing)
+        ):
+            return False
+        lines.append((
+            capture_id, index, course, teacher, credit, room, day,
+            ",".join(str(week) for week in sorted(set(weeks))), start, end, ",".join(missing),
+        ))
+
+    with db() as conn:
+        inserted = conn.execute(
+            "INSERT OR IGNORE INTO captures (id, captured_at, term, unmapped_cells) VALUES (?, ?, ?, ?)",
+            (capture_id, created, term, unmapped),
+        )
+        if inserted.rowcount:
+            conn.executemany(
+                "INSERT INTO schedule_rows (capture_id, line, course, teacher, credit, room, day, "
+                "week_numbers, start_period, end_period, missing_fields) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                lines,
+            )
+    return True
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "NJFUVote/2.0"
     protocol_version = "HTTP/1.1"
@@ -158,13 +245,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _body(self) -> dict:
-        n = int(self.headers.get("Content-Length") or 0)
-        if n <= 0 or n > 16 * 1024:
-            return {}
+    def _body(self, max_bytes=16 * 1024) -> dict:
         try:
-            return json.loads(self.rfile.read(n).decode("utf-8"))
-        except Exception:
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 < n <= max_bytes:
+                self.close_connection = True
+                return {}
+            body = json.loads(self.rfile.read(n).decode("utf-8"))
+            return body if isinstance(body, dict) else {}
+        except (ValueError, OSError):
             return {}
 
     def _query(self) -> dict:
@@ -189,7 +278,21 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/vote":
             return self._post_vote()
+        if path == "/api/captures":
+            return self._post_capture()
         return self._send(404, {"error": "not found"})
+
+    def _post_capture(self):
+        if not CAPTURE_TOKEN:
+            self.close_connection = True
+            return self._send(404, {"error": "not found"})
+        authorization = self.headers.get("Authorization", "").encode("utf-8")
+        if not hmac.compare_digest(authorization, f"Bearer {CAPTURE_TOKEN}".encode("utf-8")):
+            self.close_connection = True
+            return self._send(401, {"error": "归档令牌无效"})
+        if not save_capture(self._body(MAX_CAPTURE_BYTES)):
+            return self._send(400, {"error": "课表归档字段无效"})
+        return self._send(200, {"ok": True})
 
     def _device_hash_from_query(self) -> str:
         raw = (self._query().get("device") or "").strip().lower()

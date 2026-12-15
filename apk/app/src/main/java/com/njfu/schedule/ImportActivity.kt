@@ -41,7 +41,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONTokener
 import kotlin.coroutines.resume
 
-/** 导入教务课表。课表一经保存即可返回，学分抓取失败时仍保留已导入的课程。 */
+/** 导入教务课表，核对来源字段后再保存。 */
 class ImportActivity : ComponentActivity() {
     private lateinit var th: AppColors
     private lateinit var status: TextView
@@ -52,9 +52,12 @@ class ImportActivity : ComponentActivity() {
     private var importJob: Job? = null
     private var savedCourses = false
 
-    private val creditRounds = RoundCollector<Map<String, String>>()
-    private val creditsDone = CompletableDeferred<Unit>()
-    @Volatile private var readCredits = false
+    @Volatile private var creditCapture: CreditCapture? = null
+
+    private class CreditCapture {
+        val rounds = RoundCollector<String>()
+        val done = CompletableDeferred<Unit>()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -174,10 +177,10 @@ class ImportActivity : ComponentActivity() {
                 ) { message -> runOnUiThread { if (!isFinishing && !isDestroyed) status.text = message } }
                 val parsed = JwxtParser.parseHtml(response.tableHtml)?.takeIf { it.courses.isNotEmpty() }
                     ?: return@withContext null
-                val credits = response.creditHtml?.let {
-                    runCatching { JwxtParser.parseCredits(it) }.getOrDefault(emptyMap())
-                }.orEmpty()
-                Triple(parsed, credits, response.cookies)
+                val capture = ScheduleCapture.verify(parsed, listOfNotNull(response.creditHtml))
+                val archive = ScheduleArchive.save(this@ImportActivity, capture)
+                if (capture.needsReview) return@withContext null
+                Triple(capture, archive, response.cookies)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -185,10 +188,10 @@ class ImportActivity : ComponentActivity() {
             }
         } ?: return false
 
-        val (parsed, credits, cookies) = update
+        val (capture, archive, cookies) = update
         Repository.httpCookies = cookies
-        saveCourses(parsed, keepEdited = false)
-        finishImport(parsed.courses.size, Repository.applyCredits(credits))
+        saveCourses(capture, keepEdited = false)
+        finishImport(capture, archive)
         return true
     }
 
@@ -292,18 +295,21 @@ class ImportActivity : ComponentActivity() {
                     status.text = "未识别到课表。请打开「学期理论课表」并选好学期后再试。"
                     return@launch
                 }
-                val keepEdited = confirmImport(parsed) ?: return@launch
-                saveCourses(parsed, keepEdited)
-                status.text = "课表已保存，正在读取学分…"
+                status.text = "正在核对教师、学分、教室、周次和节次…"
                 val term = parsed.term.ifEmpty { Repository.loadSchedule().term }
-                readCredits = true
-                if (runCatching { page.evaluateJavascript(loadKbJs(term), null) }.isSuccess) {
-                    withTimeoutOrNull(20_000L) { creditsDone.await() }
+                val credit = CreditCapture()
+                creditCapture = credit
+                page.evaluateJavascript(loadKbJs(term), null)
+                withTimeoutOrNull(20_000L) { credit.done.await() }
+                val (capture, archive) = withContext(Dispatchers.IO) {
+                    val capture = ScheduleCapture.verify(parsed, credit.rounds.all)
+                    capture to ScheduleArchive.save(this@ImportActivity, capture)
                 }
-                val credits = withContext(Dispatchers.Default) { mergeCreditRounds(creditRounds.all) }
-                finishImport(parsed.courses.size, Repository.applyCredits(credits))
+                val keepEdited = confirmImport(capture) ?: return@launch
+                saveCourses(capture, keepEdited)
+                finishImport(capture, archive)
             } finally {
-                readCredits = false
+                creditCapture = null
                 if (!savedCourses && !isFinishing && !isDestroyed) setGrabEnabled(true)
             }
         }
@@ -330,9 +336,10 @@ class ImportActivity : ComponentActivity() {
         return if (rounds.isEmpty()) null else withContext(Dispatchers.Default) { unionRoundResults(rounds) }
     }
 
-    private suspend fun confirmImport(parsed: ParseResult): Boolean? {
+    private suspend fun confirmImport(capture: ScheduleCapture): Boolean? {
         val edited = Repository.editedCourses().isNotEmpty()
-        val deleted = Repository.tombstonedCoursesIn(parsed.courses)
+        val deleted = Repository.tombstonedCoursesIn(capture.rows.map { it.course })
+        if (capture.needsReview && !confirmPartialCapture(capture)) return null
         if (!edited && deleted.isEmpty()) return false
         val keepLabel = if (deleted.isEmpty()) "保留修改" else if (edited) "保留我的" else "保留删除"
         val replaceLabel = if (edited) "用教务的" else "恢复导入"
@@ -359,26 +366,46 @@ class ImportActivity : ComponentActivity() {
         }
     }
 
-    private fun saveCourses(result: ParseResult, keepEdited: Boolean) {
-        Repository.replaceCourses(result.courses, result.term, keepEdited)
+    private suspend fun confirmPartialCapture(capture: ScheduleCapture): Boolean =
+        suspendCancellableCoroutine { callback ->
+            val dialog = AlertDialog.Builder(this)
+                .setTitle("课表数据需要核对")
+                .setMessage(buildString {
+                    append("抓取到 ${capture.rows.size} 条课程记录。")
+                    if (capture.unmappedCells > 0) append("有 ${capture.unmappedCells} 个源格无法识别。")
+                    if (capture.fieldSummary.isNotEmpty()) append("教务页面未核实：${capture.fieldSummary}。")
+                    append("继续将使用本次抓取结果。")
+                })
+                .setPositiveButton("继续导入") { _, _ -> callback.resume(true) }
+                .setNegativeButton("取消") { _, _ -> callback.resume(false) }
+                .create()
+            dialog.setOnDismissListener { if (callback.isActive) callback.resume(false) }
+            callback.invokeOnCancellation { runOnUiThread { dialog.dismiss() } }
+            dialog.show()
+        }
+
+    private fun saveCourses(capture: ScheduleCapture, keepEdited: Boolean) {
+        Repository.replaceCourses(capture.rows.map { it.course }, capture.term, keepEdited)
         savedCourses = true
         setResult(RESULT_OK)
     }
 
-    private fun finishImport(courses: Int, credits: Int) {
-        val text = if (credits > 0) "已导入 $courses 条课程记录，更新 $credits 条学分"
-            else "已导入 $courses 条课程记录"
-        Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+    private fun finishImport(capture: ScheduleCapture, archive: ScheduleArchive.Status) {
+        val text = buildString {
+            append("已导入 ${capture.rows.size} 条课程记录")
+            if (capture.fieldSummary.isNotEmpty()) append("。未核实：${capture.fieldSummary}")
+            if (!archive.local) append("。本机归档失败")
+            if (archive.remote == false) append("。服务器归档失败")
+        }
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
         finish()
     }
 
     private inner class CreditBridge {
         @JavascriptInterface
         fun receiveKb(html: String) {
-            if (!readCredits) return
-            val credits = if (html.isBlank()) emptyMap() else
-                runCatching { JwxtParser.parseCredits(html) }.getOrDefault(emptyMap())
-            if (creditRounds.offer(credits)) creditsDone.complete(Unit)
+            val pending = creditCapture ?: return
+            if (pending.rounds.offer(html)) pending.done.complete(Unit)
         }
     }
 

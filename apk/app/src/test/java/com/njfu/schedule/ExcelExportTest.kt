@@ -47,6 +47,15 @@ class ExcelExportTest {
     }
 
     @Test
+    fun gridIncludesCoursesStartingInPeriodTwelve() {
+        val late = schedule.courses.first().copy(startPeriod = 12, endPeriod = 12, day = 7)
+        val rows = ExcelExport.gridRows(schedule.copy(courses = listOf(late)), CampusTimes.times("xz"))
+        assertEquals("12", rows.last()[0])
+        assertEquals("", rows.last()[1])
+        assertEquals("高等数学\n老师：张三\n教室：教五楼 50320", rows.last()[8])
+    }
+
+    @Test
     fun gridMissingTeacherShowsPlaceholder() {
         val rows = ExcelExport.gridRows(schedule, CampusTimes.times("xz"))
         val cell = rows[5][4] // 周三 14:00 第 5 节

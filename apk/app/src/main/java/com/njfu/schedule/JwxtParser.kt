@@ -19,10 +19,18 @@ object JwxtParser {
     // 热点正则预编译（解析一页要跑几百次，别在函数里反复 Regex(...)）
     private val RE_PERIOD_SMALL = Regex("([0-9][0-9\\-~～—–,，\\s]*)\\s*小\\s*节")
     private val RE_PERIOD_RANGE = Regex("(\\d{1,2}(?:\\s*[-~～—–]\\s*\\d{1,2}){1,3})\\s*[大小]?节")
+    private val RE_SINGLE_PERIOD = Regex("(?:第\\s*)?(\\d{1,2})\\s*小?节")
     private val RE_NUM_RANGE = Regex("(\\d+)\\s*[-~～—–]\\s*(\\d+)|(\\d+)")
     private val RE_ROW_RANGE = Regex("(\\d+)\\s*[-~—–]\\s*(\\d+)")
     private val RE_DAJIE = Regex("第\\s*([一二三四五六])\\s*大节")
     private val RE_TEACHER = Regex("^(?:任课教师|授课教师|教师|老师|任课)\\s*[:：]\\s*(.+)$")
+    private val RE_ROOM = Regex("^(?:上课地点|教学地点|地点|教室)\\s*[:：]\\s*(.+)$")
+    private val RE_BUILDING = Regex("^教学楼\\s*[:：]\\s*(.+)$")
+    private val RE_CREDIT = Regex("学分\\s*[：:]\\s*([0-9]+(?:\\.[0-9]+)?)")
+    private val RE_TEACHER_SEPARATOR = Regex("[,，、;；\\n]+")
+
+    internal fun teacherNames(text: String): List<String> = text.split(RE_TEACHER_SEPARATOR)
+        .map(String::trim).filter { it.isNotEmpty() && !it.endsWith("..") && !it.endsWith("…") }
 
     fun parseHtml(html: String): ParseResult? {
         val doc = Jsoup.parse(html)
@@ -37,7 +45,6 @@ object JwxtParser {
     fun parseCredits(html: String): Map<String, String> {
         val doc = Jsoup.parse(html)
         val out = LinkedHashMap<String, String>()
-        val creditRe = Regex("学分[：:]\\s*([0-9]+(?:\\.[0-9]+)?)")
         // 同一格塞两门课时，一个 item-box 里会有两组「<p>课名</p>…学分：X」——
         // 按文档顺序遍历，每个学分归它前面最近的课名（与 web/js/parser.js 的 parseCredits 保持同步）
         for (box in doc.select("div.item-box")) {
@@ -45,11 +52,13 @@ object JwxtParser {
             for (el in box.select("p, span")) {
                 val txt = el.text().trim()
                 if (txt.isEmpty()) continue
-                if (el.tagName() == "p") { name = txt; continue }
-                val m = creditRe.find(txt)
+                val m = RE_CREDIT.find(txt)
                 if (m != null && name.isNotEmpty()) {
                     out[name] = m.groupValues[1]
                     name = ""
+                } else if (el.tagName() == "p" && m == null &&
+                    !isWeekLine(txt) && RE_TEACHER.matchEntire(txt) == null && RE_ROOM.matchEntire(txt) == null) {
+                    name = txt
                 }
             }
         }
@@ -61,20 +70,15 @@ object JwxtParser {
         var best: Element? = null
         var bestScore = -1
         for (tb in doc.select("table")) {
-            var dayCount = 0; var hasHeader = false; var content = 0
-            for (tr in tb.select("tr")) {
-                for (el in tr.children()) {
-                    if (headerDay(el.text()) > 0) { hasHeader = true; dayCount++ }
-                    if (el.text().isNotBlank()) content++
-                }
-            }
-            if (!hasHeader) continue
-            val score = content + dayCount
+            val rows = tb.select("tr").filter { it.closest("table") === tb }
+            if (rows.none { row -> row.children().map { headerDay(it.text()) }.filter { it > 0 }.toSet().size >= 5 }) continue
+            val markers = tb.select(".kbcontent,.kbcontent1,.item-box").count { it.closest("table") === tb }
+            val score = rows.size + 1000 * markers
             if (score > bestScore) { bestScore = score; best = tb }
         }
         val table = best ?: return null
 
-        val trs = table.select("tr")
+        val trs = table.select("tr").filter { it.closest("table") === table }
         val R = trs.size; val C = 40
 
         // 2. 网格填充（处理 rowspan/colspan）
@@ -108,13 +112,13 @@ object JwxtParser {
         val colDay = HashMap<Int, Int>()
         var headerRow = -1
         for (hr in 0 until R) {
-            var found = 0
+            val days = HashMap<Int, Int>()
             for (hc in 0 until C) {
                 val cell = grid[hr][hc] ?: continue
                 val dh = headerDay(cell.text())
-                if (dh > 0 && colDay[hc] == null) { colDay[hc] = dh; found++ }
+                if (dh > 0) days[hc] = dh
             }
-            if (found >= 5) { headerRow = hr; break }
+            if (days.values.toSet().size >= 5) { colDay.putAll(days); headerRow = hr; break }
         }
         if (headerRow < 0) return null
 
@@ -129,6 +133,7 @@ object JwxtParser {
         // 5. 遍历数据格（一个格子可能同时放多门课，如单周课+双周课，必须逐门产出）
         val courses = mutableListOf<Course>()
         val seen = HashSet<String>()
+        val unmapped = linkedSetOf<String>()
         for (dr in headerRow + 1 until R) {
             for (dc in 1 until C) {
                 val info = cellInfo["$dr,$dc"] ?: continue
@@ -139,18 +144,27 @@ object JwxtParser {
                 // 星期列优先取格子自带隐藏 input 的精确坐标（jsxsd 的 jx0415zbdiv_<小节>
                 // value 末段形如 "<星期列>-<组号>"）；取不到再退回表头网格推断。
                 // 这条比网格推断可靠：colspan 合并表头时不会串天。
-                val day = cellDayFromInput(el) ?: colDay[dc] ?: continue
+                val day = cellDayFromInput(el) ?: colDay[dc]
+                val marker = el.selectFirst(".kbcontent,.kbcontent1,.item-box,span.box")
+                val slot = "${dr + 1}:${dc + 1}"
+                if (day == null) {
+                    if (marker != null) unmapped.add(slot)
+                    continue
+                }
 
                 val rs = info.second
                 // 一格多课：逐门解析，各自算节次/周次，分别入表
-                for (base in parseCellMulti(el)) {
+                val groups = parseCellMulti(el)
+                if (groups.isEmpty() && marker != null) unmapped.add(slot)
+                for (base in groups) {
                     var sp = base.second.first
                     var ep = base.second.second
                     if (sp == null) {
                         val rp = rowPeriod[dr]
-                        if (rp != null) { sp = rp.first; ep = rp.second } else { sp = 1; ep = 1 }
+                        if (rp != null) { sp = rp.first; ep = rp.second }
+                        else { unmapped.add(slot); continue }
                     }
-                    if (rs >= 2) {
+                    if (rs >= 2 && base.second.first == null) {
                         val lastRow = dr + rs - 1
                         val rLast = rowPeriod[lastRow] ?: rowPeriod[dr]
                         ep = rLast?.second ?: (sp + rs - 1)
@@ -164,7 +178,7 @@ object JwxtParser {
                     // 去重键含结束节/周次/教师：既能去掉"同课跨大节重复格"，
                     // 又不会把"同名同天同起始节但周次/教师不同"的两门课误合成一门
                     val weekSig = c.weeks.sorted().joinToString(",")
-                    val key = "${c.name}|$day|$spF|$epF|$weekSig|${c.teacher}"
+                    val key = "${c.name}|$day|$spF|$epF|$weekSig|${c.teacher}|${c.location}"
                     if (!seen.add(key)) continue
                     courses.add(
                         Course(
@@ -177,7 +191,8 @@ object JwxtParser {
                             endPeriod = epF,
                             weeks = c.weeks,
                             startTime = c.startTime,
-                            endTime = c.endTime
+                            endTime = c.endTime,
+                            credit = c.credit
                         )
                     )
                 }
@@ -190,8 +205,7 @@ object JwxtParser {
         for (r in 0 until R) {
             val firstText = grid[r][0]?.text()?.trim() ?: ""
             if (!firstText.startsWith("备注")) continue
-            for (c in 0 until C) {
-                val cell = grid[r][c] ?: continue
+            for (cell in grid[r].filterNotNull().distinct()) {
                 val t = cell.text().trim().replace(Regex("^备注\\s*[:：]?"), "").trim()
                 if (t.isNotEmpty()) remark += "$t "
             }
@@ -204,12 +218,13 @@ object JwxtParser {
             if (weeks.isEmpty()) continue
             val tTok = parts[parts.size - 2]
             val teachers =
-                if (Regex("[\\u4e00-\\u9fa5]+([,,、][\\u4e00-\\u9fa5]+)*").matches(tTok)) tTok else ""
+                if (Regex("[\\u4e00-\\u9fa5·]+([,，、][\\u4e00-\\u9fa5·]+)*").matches(tTok))
+                    teacherNames(tTok).joinToString(",") else ""
             val name =
                 (if (teachers.isNotEmpty()) parts.dropLast(2) else parts.dropLast(1))
                     .joinToString(" ").trim()
             if (name.isEmpty()) continue
-            if (!seen.add("$name|0|1")) continue
+            if (!seen.add("$name|0|${weeks.joinToString(",")}|$teachers")) continue
             courses.add(
                 Course(
                     id = UUID.randomUUID().toString().take(8),
@@ -255,10 +270,6 @@ object JwxtParser {
                     val t = teachersOf[c.name]?.singleOrNull()
                     if (t != null) c = c.copy(teacher = t)
                 }
-                if (c.location.isEmpty()) {
-                    val l = courses.firstOrNull { it.name == c.name && it.location.isNotEmpty() }?.location
-                    if (l != null) c = c.copy(location = l)
-                }
                 c
             }
             courses.clear()
@@ -266,7 +277,7 @@ object JwxtParser {
         }
 
         val term = extractTerm(doc)
-        return ParseResult(term, courses)
+        return ParseResult(term, courses, unmapped)
     }
 
     /** 解析单个单元格 -> (CellInfo, startPeriod to endPeriod) */
@@ -278,6 +289,7 @@ object JwxtParser {
         var weeks: List<Int> = emptyList(),
         var startTime: String = "",
         var endTime: String = "",
+        var credit: String? = null,
         // title 解析的中间收集：同一课的多位老师/多间教室/该课的节次，组装时并成字符串
         val teachers: LinkedHashSet<String> = LinkedHashSet(),
         val rooms: LinkedHashSet<String> = LinkedHashSet(),
@@ -316,6 +328,7 @@ object JwxtParser {
         if (lines.isEmpty()) return null
 
         val c = CellInfo()
+        c.credit = RE_CREDIT.find(Jsoup.parseBodyFragment(blockHtml).text())?.groupValues?.get(1)
         val used = BooleanArray(lines.size)
         var periodList: List<Int>? = null
 
@@ -323,7 +336,19 @@ object JwxtParser {
             val l = lines[i]
             val teacher = RE_TEACHER.matchEntire(l)?.groupValues?.get(1)?.trim()
             if (teacher != null) {
-                if (teacher.isNotEmpty()) c.teachers.add(teacher)
+                c.teachers.addAll(teacherNames(teacher))
+                used[i] = true
+                continue
+            }
+            val room = RE_ROOM.matchEntire(l)?.groupValues?.get(1)
+            if (room != null) {
+                c.rooms.add(room)
+                used[i] = true
+                continue
+            }
+            val building = RE_BUILDING.matchEntire(l)?.groupValues?.get(1)
+            if (building != null) {
+                c.building = building
                 used[i] = true
                 continue
             }
@@ -358,6 +383,7 @@ object JwxtParser {
             }
         }
         c.teacher = c.teachers.joinToString(",")
+        c.location = normalizeLocation(c.building, c.rooms.joinToString("；"))
 
         var sp: Int? = null; var ep: Int? = null
         if (periodList != null) { sp = periodList.first(); ep = periodList.last() }
@@ -392,16 +418,16 @@ object JwxtParser {
      */
     private fun parseCellByTitleMulti(blockHtml: String): List<Pair<CellInfo, Pair<Int?, Int?>>> {
         val doc = Jsoup.parseBodyFragment(blockHtml)
-        val fonts = doc.select("font")
+        val fonts = doc.select("font, span[title], b[title]")
         if (fonts.none { it.hasAttr("title") }) return emptyList()
 
         val groups = ArrayList<CellInfo>()
         var cur: CellInfo? = null
         for (f in fonts) {
-            val title = f.attr("title").trim()
+            val title = f.attr("title").trim().trimEnd(':', '：').replace('（', '(').replace('）', ')')
             val text = norm(f.text())
             if (text.isEmpty()) continue
-            if (!f.hasAttr("title")) {
+            if (title.isEmpty()) {
                 // 课名字体：块里第一段开新课；再出现 = 同块还有另一门课。
                 // "通知单编号/班级/备注"尾注和 "(讲课:33)" 这类无 title 括号注释不算课名
                 if (text.startsWith("(") && text.endsWith(")")) continue
@@ -422,45 +448,20 @@ object JwxtParser {
                         cur.weeks = parseWeeks(text)
                     }
                 }
-                "教室" -> if (text !in cur.rooms) cur.rooms.add(text)
+                "节次", "小节" -> cur.periodList = parsePeriodList(text) ?: parsePeriodList("${text}小节")
+                "学分" -> cur.credit = RE_CREDIT.find("学分:$text")?.groupValues?.get(1)
+                "教室", "上课地点" -> cur.rooms.add(text)
                 "教学楼" -> if (cur.building.isEmpty()) cur.building = text.trim('【', '】')
-                "教师", "任课教师", "授课教师", "老师" -> cur.teachers.add(text)
+                "教师", "任课教师", "授课教师", "老师", "教师姓名" ->
+                    cur.teachers.addAll(teacherNames(text))
             }
         }
 
-        val out = ArrayList<Pair<CellInfo, Pair<Int?, Int?>>>()
-        // 同一门课在 td 里常有两套呈现（简版显示层 + 悬停浮层），同名组合并、字段互补；
-        // 两个同名组都有各自老师（单双周同名师不同）才当两门课保留
-        val merged = LinkedHashMap<String, CellInfo>()
-        for (g in groups) {
-            if (g.name.isEmpty()) continue
-            val prev = merged[g.name]
-            if (prev == null) { merged[g.name] = g; continue }
-            if (prev.teachers.isNotEmpty() && g.teachers.isNotEmpty() &&
-                prev.teachers.joinToString(",") != g.teachers.joinToString(",")) {
-                merged[g.name + "#" + merged.size] = g
-                continue
-            }
-            if (prev.teachers.isEmpty()) prev.teachers.addAll(g.teachers)
-            if (prev.rooms.isEmpty()) prev.rooms.addAll(g.rooms)
-            if (prev.building.isEmpty()) prev.building = g.building
-            if (prev.weeks.isEmpty()) prev.weeks = g.weeks
-            if (prev.periodList == null) prev.periodList = g.periodList
-        }
-        for (g in merged.values) {
+        return groups.filter { it.name.isNotBlank() }.map { g ->
             g.teacher = g.teachers.joinToString(",")
             g.location = normalizeLocation(g.building, g.rooms.joinToString("；"))
-            val sp: Int?; val ep: Int?
-            if (g.periodList != null) { sp = g.periodList!!.first(); ep = g.periodList!!.last() } else { sp = null; ep = null }
-            out.add(g to (sp to ep))
+            g to (g.periodList?.firstOrNull() to g.periodList?.lastOrNull())
         }
-        return out
-    }
-
-    /** 兼容入口：单课块（item-box 等）取第一组 */
-    private fun parseCellByTitle(blockHtml: String): Pair<CellInfo, Pair<Int?, Int?>>? {
-        val all = parseCellByTitleMulti(blockHtml)
-        return all.firstOrNull()
     }
 
     /**
@@ -472,7 +473,7 @@ object JwxtParser {
      * （标准课表页），都取不到则退回整格单课解析。与 web/js/parser.js 的 parseCellMulti 同步。
      */
     private fun parseCellMulti(el: Element): List<Pair<CellInfo, Pair<Int?, Int?>>> {
-        val allowFallback = el.selectFirst("font[title]") == null
+        val allowFallback = el.selectFirst("font[title], span[title], b[title]") == null
         val boxes = el.select("span.box").filter { it.select("p").isNotEmpty() }
         val itemBoxes = el.select("div.item-box")
         if (boxes.isNotEmpty() && itemBoxes.isNotEmpty()) {
@@ -484,18 +485,16 @@ object JwxtParser {
                 val parts = ib.html().split(Regex("(?=<p[\\s>])"))
                 val chunks = parts.filter { it.contains("</p>") }
                 for (ch in chunks) {
-                    val parsed = parseCellBlocks(ch, allowFallback = true).firstOrNull() ?: continue
-                    val (c, p) = parsed
-                    if (c.name.isEmpty()) continue
-                    val sig = "${c.name}|${p.first}|${p.second}|${c.location}|${c.weeks.joinToString(",")}"
-                    val previous = entries[sig]
-                    if (previous == null || (previous.first.teacher.isBlank() && c.teacher.isNotBlank())) {
-                        entries[sig] = parsed
-                    } else if (c.teacher.isNotBlank() && previous.first.teacher != c.teacher) {
-                        entries.putIfAbsent("$sig|" + c.teacher, parsed)
+                    for (parsed in parseCellBlocks(ch, allowFallback = true)) {
+                        val (c, p) = parsed
+                        val sig = "${c.name}|$p|${c.location}|${c.weeks}|${c.teacher}"
+                        entries.putIfAbsent(sig, parsed)
                     }
                 }
             }
+            val mergedEntries = mergeLayerGroups(entries.values.toList())
+            entries.clear()
+            mergedEntries.forEachIndexed { index, entry -> entries[index.toString()] = entry }
             // 2) 卡片教师按"截断名前缀 + 周次一致"匹配给条目（前缀可能同头，如
             //    "电气工程学..."同时是学科前沿和专业英语的头，靠卡片上的周次区分）
             //    注意：卡片周次要剥掉"01~02~03小节"（否则 1,2,3 会混进周次），
@@ -504,8 +503,8 @@ object JwxtParser {
             for (b in boxes) {
                 val lines = boxLinesOf(b)
                 val name = lines.firstOrNull() ?: continue
-                val teachers = lines.mapNotNull { RE_TEACHER.matchEntire(it)?.groupValues?.get(1)?.trim() }
-                    .filter { it.isNotEmpty() && !it.endsWith("..") && !it.endsWith("…") }
+                val teachers = lines.mapNotNull { RE_TEACHER.matchEntire(it)?.groupValues?.get(1) }
+                    .flatMap(::teacherNames)
                 val boxText = norm(b.select("span.text").text().ifEmpty { b.ownText() })
                 val boxWeeks = parseWeeks(RE_PERIOD_SMALL.replace(boxText, " "))
                 val stem = name.removeSuffix("...").removeSuffix("…")
@@ -523,7 +522,7 @@ object JwxtParser {
                 val hit = (exactWeek.ifEmpty { available }).singleOrNull()
                 if (hit != null) {
                     val course = hit.value.first
-                    if (course.teacher.isBlank()) course.teacher = teacher
+                    course.teacher = (teacherNames(course.teacher) + teachers).distinct().joinToString(",")
                     if (course.weeks.isEmpty()) course.weeks = boxWeeks
                     if (teacher.isNotEmpty()) used.add(hit.key)
                 } else if (matching.isEmpty()) {
@@ -553,7 +552,7 @@ object JwxtParser {
         if (layers.size >= 1) {
             val out = ArrayList<Pair<CellInfo, Pair<Int?, Int?>>>()
             for (b in layers) {
-                out.addAll(parseCellBlocks(b.html(), allowFallback))
+                out.addAll(parseCellBlocks(b.html(), allowFallback = b.selectFirst("font[title], span[title], b[title]") == null))
             }
             if (out.isNotEmpty()) return mergeLayerGroups(out)
         }
@@ -569,38 +568,39 @@ object JwxtParser {
     private fun mergeLayerGroups(
         all: List<Pair<CellInfo, Pair<Int?, Int?>>>
     ): List<Pair<CellInfo, Pair<Int?, Int?>>> {
-        val merged = LinkedHashMap<String, CellInfo>()
-        val periods = HashMap<String, Pair<Int?, Int?>>()
-        for ((c, p) in all) {
-            val prev = merged[c.name]
-            if (prev == null) { merged[c.name] = c; periods[c.name] = p; continue }
-            val pT = prev.teachers.joinToString(","); val cT = c.teachers.joinToString(",")
-            val pW = prev.weeks.joinToString(","); val cW = c.weeks.joinToString(",")
-            val pP = prev.periodList; val cP = c.periodList
-            // 同名但 老师/周次/节次 任一不同 = 真是两门课（单双周同名不同师、同格同名不同周次），保留两条
-            if ((pT.isNotEmpty() && cT.isNotEmpty() && pT != cT) ||
-                (pW.isNotEmpty() && cW.isNotEmpty() && pW != cW) ||
-                (pP != null && cP != null && (pP.first() != cP.first() || pP.last() != cP.last()))) {
-                val k2 = c.name + "#" + merged.size
-                merged[k2] = c; periods[k2] = p
+        val merged = ArrayList<Pair<CellInfo, Pair<Int?, Int?>>>()
+        // 优先放入节次、周次齐全的组，防止没有周次的显示层抢先与错误的浮层组结合。
+        for ((c, p) in all.sortedByDescending { (group, period) ->
+            (if (group.weeks.isEmpty()) 0 else 2) + (if (period.first == null) 0 else 1)
+        }) {
+            val teachers = teacherNames(c.teacher)
+            val compatible = merged.indices.filter { i ->
+                val (other, otherPeriod) = merged[i]
+                val otherTeachers = teacherNames(other.teacher)
+                other.name == c.name &&
+                    (other.weeks.isEmpty() || c.weeks.isEmpty() || other.weeks == c.weeks) &&
+                    (otherPeriod.first == null || p.first == null || otherPeriod == p) &&
+                    (otherTeachers.isEmpty() || teachers.isEmpty() || otherTeachers.any { it in teachers })
+            }
+            val index = compatible.singleOrNull()
+            if (index == null) {
+                if (compatible.isEmpty()) merged.add(c to p)
                 continue
             }
-            if (prev.teachers.isEmpty()) prev.teachers.addAll(c.teachers)
+            val (prev, prevPeriod) = merged[index]
+            prev.teacher = (teacherNames(prev.teacher) + teachers).distinct().joinToString(",")
             if (prev.rooms.isEmpty()) prev.rooms.addAll(c.rooms)
             if (prev.building.isEmpty()) prev.building = c.building
             if (prev.weeks.isEmpty()) prev.weeks = c.weeks
-            if (prev.periodList == null) prev.periodList = c.periodList
-            if (periods[c.name]?.first == null) periods[c.name] = p
-        }
-        // 合并后重算字符串字段（title 路径的字段在集合里）；按行回退路径的字段
-        // 直接在字符串上（集合为空），保留原值不动
-        for (g in merged.values) {
-            if (g.teachers.isNotEmpty()) g.teacher = g.teachers.joinToString(",")
-            if (g.rooms.isNotEmpty() || g.building.isNotEmpty()) {
-                g.location = normalizeLocation(g.building, g.rooms.joinToString("；"))
+            prev.credit = prev.credit ?: c.credit
+            if (prev.rooms.isNotEmpty()) {
+                prev.location = normalizeLocation(prev.building, prev.rooms.joinToString("；"))
+            } else if (prev.location.isEmpty() || prev.location == prev.building) {
+                prev.location = c.location.ifEmpty { prev.location }
             }
+            if (prevPeriod.first == null) merged[index] = prev to p
         }
-        return merged.map { (k, c) -> c to (periods[k] ?: (null to null)) }
+        return merged
     }
 
     /**
@@ -660,7 +660,7 @@ object JwxtParser {
     private fun parseRowPeriod(text: String): Pair<Int, Int>? {
         val m = Regex("第\\s*([一二三四五六])\\s*大节").find(text)
         if (m != null) DAJIE[m.groupValues[1]]?.let { return it }
-        val r = Regex("(\\d+)\\s*[-~—–]\\s*(\\d+)").find(text)
+        val r = RE_ROW_RANGE.find(text)
         if (r != null) return r.groupValues[1].toInt() to r.groupValues[2].toInt()
         val s = Regex("(\\d+)").find(text)
         if (s != null) return s.groupValues[1].toInt() to s.groupValues[1].toInt()
@@ -668,7 +668,8 @@ object JwxtParser {
     }
 
     private fun parsePeriodList(text: String): List<Int>? {
-        val match = RE_PERIOD_SMALL.find(text) ?: RE_PERIOD_RANGE.find(text) ?: return null
+        val match = RE_PERIOD_SMALL.find(text) ?: RE_PERIOD_RANGE.find(text)
+            ?: RE_SINGLE_PERIOD.find(text) ?: return null
         val seg = match.groupValues[1]
         val out = sortedSetOf<Int>()
         for (mm in RE_NUM_RANGE.findAll(seg)) {
@@ -697,11 +698,19 @@ object JwxtParser {
     }
 
     private fun extractTerm(doc: Document): String {
+        for (option in doc.select("select option[selected]")) {
+            termCode(option.attr("value")).takeIf { it.isNotEmpty() }?.let { return it }
+        }
         val body = doc.body()?.text() ?: ""
         Regex("\\d{4}\\s*[-—]\\s*\\d{4}\\s*学年\\s*第?\\s*[12]\\s*学期?").find(body)?.let { return norm(it.value) }
         // 强智新版门户：学期下拉选项形如 "2026-2027-1"（与 parser.js 保持同步）
         Regex("\\d{4}-\\d{4}-[12]").find(body)?.let { return it.value }
         return ""
+    }
+
+    internal fun termCode(term: String): String {
+        val match = Regex("(\\d{4})\\s*[-—]\\s*(\\d{4})(?:\\s*[-—]\\s*|\\s*学年\\s*第?\\s*)([12])").find(term)
+        return match?.groupValues?.drop(1)?.joinToString("-").orEmpty()
     }
 }
 

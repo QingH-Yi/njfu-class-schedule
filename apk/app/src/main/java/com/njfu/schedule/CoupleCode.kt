@@ -52,8 +52,8 @@ object CoupleCode {
             if (c.teacher.isNotBlank()) o.addProperty("t", c.teacher.trim().take(40))
             if (c.location.isNotBlank()) o.addProperty("l", c.location.trim().take(40))
             o.addProperty("d", c.day.coerceIn(0, 7))
-            o.addProperty("a", c.startPeriod.coerceIn(1, 11))
-            o.addProperty("b", c.endPeriod.coerceIn(1, 11))
+            o.addProperty("a", c.startPeriod.coerceIn(1, 12))
+            o.addProperty("b", c.endPeriod.coerceIn(1, 12))
             if (c.weeks.isNotEmpty()) o.addProperty("w", formatWeeks(c.weeks))
             if (c.kind.isNotEmpty()) o.addProperty("k", c.kind.take(6))
             if (c.startTime.isNotBlank()) o.addProperty("x", c.startTime.take(5))
@@ -176,7 +176,7 @@ object CoupleCode {
             if (day !in 0..7) continue
             val p1 = jInt(r, "a", 0)
             val p2 = jInt(r, "b", 0)
-            if (p1 !in 1..11 || p2 !in 1..11) continue
+            if (p1 !in 1..12 || p2 !in 1..12) continue
             val kind = jStr(r, "k").takeIf { it == "lab" || it == "intern" } ?: ""
             courses.add(
                 Course(

@@ -25,14 +25,14 @@ class AddEditCourseRobolectricTest {
             AddCourseDialog(1, 1, 7, appColors(false, 0, -1), onDismiss = {}, onConfirm = { saved = it })
         }
         rule.onAllNodes(hasSetTextAction())[0].performTextInput("测量学")
-        // 初始周一第 1 节，再点周一第 5 节和最右下角的周日第 11 节。
+        // 初始周一第 1 节，再点周一第 5 节和最右下角的周日第 12 节。
         val grid = rule.onNodeWithTag("periodGrid")
-        grid.performTouchInput { click(Offset(center.x / 7, center.y * 9 / 11)) }
-        grid.performTouchInput { click(Offset(center.x * 13 / 7, center.y * 21 / 11)) }
+        grid.performTouchInput { click(Offset(center.x / 7, center.y * 9 / 12)) }
+        grid.performTouchInput { click(Offset(center.x * 13 / 7, center.y * 23 / 12)) }
         rule.onNodeWithText("保存").performClick()
         rule.waitForIdle()
         assertEquals(
-            listOf(Triple(1, 1, 1), Triple(1, 5, 5), Triple(7, 11, 11)),
+            listOf(Triple(1, 1, 1), Triple(1, 5, 5), Triple(7, 12, 12)),
             saved.map { Triple(it.day, it.startPeriod, it.endPeriod) }
         )
     }
@@ -44,8 +44,8 @@ class AddEditCourseRobolectricTest {
             PeriodPicker(selected.value, appColors(true, 0, -1)) { selected.value = it }
         }
         fun drag() = rule.onNodeWithTag("periodGrid").performTouchInput {
-            down(Offset(center.x, center.y / 11))
-            moveTo(Offset(center.x, center.y * 9 / 11))
+            down(Offset(center.x, center.y / 12))
+            moveTo(Offset(center.x, center.y * 9 / 12))
             up()
         }
         drag()

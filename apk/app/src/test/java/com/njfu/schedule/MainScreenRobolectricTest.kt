@@ -290,10 +290,15 @@ class MainScreenRobolectricTest {
     @Test
     @Config(sdk = [34], qualifiers = "w411dp-h1600dp-mdpi")
     fun settingsShowsKeyControlsAndPalettes() {
-        // 关键控件与 4 个色系名都要在（色系改成色板后名字仍需可见）。
         openSettings()
-        for (control in listOf("马卡龙", "海盐", "樱花", "抹茶", "主题模式", "每周从哪天开始",
-            "学号 / 账号", "打开时自动更新", "第一周周一")) {
+        rule.onNodeWithTag("themeHueWheel").assertIsDisplayed()
+        rule.onNodeWithTag("themeMenu").performClick()
+        for (theme in listOf("马卡龙", "海盐", "樱花", "抹茶")) {
+            rule.onNodeWithTag("themeChoice:${PALETTE_NAMES.indexOf(theme)}").assertTextEquals(theme)
+        }
+        rule.onNodeWithTag("themeChoice:0").performClick()
+        for (control in listOf("主题模式", "每周从哪天开始", "学号 / 账号",
+            "打开时自动更新", "课表归档", "下载网站", "第一周周一")) {
             scrollSettingsTo(control).assertIsDisplayed()
         }
     }
@@ -320,8 +325,10 @@ class MainScreenRobolectricTest {
         fun previewTheme() {
             rule.onNodeWithTag("settingsButton").performClick()
             rule.onNodeWithText("色系").assertIsDisplayed()
-            scrollSettingsTo(name).assertIsDisplayed().performClick()
-            rule.onNodeWithText(name).assertIsSelected()
+            rule.onNodeWithTag("themeMenu").performClick()
+            rule.onNodeWithTag("themeChoice:${PALETTE_NAMES.indexOf(name)}").performScrollTo()
+                .assertIsDisplayed().performClick()
+            rule.onNodeWithTag("themeMenu").assertTextEquals(name)
             scrollSettingsTo("深色").assertIsDisplayed().performClick()
             rule.onNodeWithText("深色").assertIsSelected()
         }
@@ -343,11 +350,14 @@ class MainScreenRobolectricTest {
         assertEquals(name == "星空", colors.starry)
         assertEquals(name == "鹿鸣", colors.deer)
         rule.onNodeWithTag("settingsButton").performClick()
-        scrollSettingsTo(name).assertIsSelected()
-        scrollSettingsTo("自定义").assertIsDisplayed().performClick()
+        rule.onNodeWithTag("themeMenu").assertTextEquals(name)
+        rule.onNodeWithTag("themeHueWheel").performTouchInput {
+            click(center + Offset(width * 0.4f, 0f))
+        }
+        rule.onNodeWithTag("themeMenu").assertTextEquals("自定义")
         rule.onNodeWithText("保存").performClick()
         rule.waitForIdle()
-        assertTrue(Repository.customHue in 0..359)
+        assertEquals(0, Repository.customHue)
         val custom = currentAppColors(ApplicationProvider.getApplicationContext())
         assertFalse(custom.starry || custom.deer)
     }

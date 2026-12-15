@@ -6,11 +6,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Box
@@ -48,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
@@ -250,29 +248,6 @@ val PALETTE_NAMES = THEME_DEFS.map { it.name }
 val PALETTES: List<List<Pair<Color, Color>>> =
     THEME_DEFS.map { makeHslPalette(it.hues, it.sat, it.bgLight, it.txtLight) }
 
-val COURSE_COLOR_HUES = listOf(
-    0f,     // 红
-    18f,    // 砖红
-    36f,    // 橙
-    55f,    // 黄
-    75f,    // 黄绿
-    95f,    // 绿
-    120f,   // 深绿
-    150f,   // 薄荷
-    170f,   // 青
-    190f,   // 天蓝
-    210f,   // 蓝
-    230f,   // 深蓝
-    255f,   // 靛蓝
-    275f,   // 紫
-    295f,   // 深紫
-    315f,   // 粉紫
-    335f,   // 桃粉
-    350f,   // 粉红
-    10f,    // 珊瑚
-    -1f     // 跟随色系（重置）
-)
-
 /** 由色相生成课程卡片颜色（底色, 深文字）——用于课程自定义颜色 */
 fun cardColorFromHue(hue: Float, dark: Boolean): Pair<Color, Color> {
     val h = ((hue % 360) + 360) % 360
@@ -405,12 +380,13 @@ fun resolveDark(mode: String, invert: Boolean, systemDark: Boolean): Boolean {
 fun MacDialog(
     color: Color,
     onDismissRequest: () -> Unit,
+    stretch: Boolean = false,
     content: @Composable ColumnScope.(close: () -> Unit) -> Unit
 ) {
     val progress = remember { Animatable(0f) }
     var exiting by remember { mutableStateOf(false) }
     val dismiss by rememberUpdatedState(onDismissRequest)
-    val close = { exiting = true }
+    val close: () -> Unit = remember { { exiting = true } }
     LaunchedEffect(exiting) {
         if (exiting) {
             progress.animateTo(0f, tween(110))
@@ -433,8 +409,13 @@ fun MacDialog(
                 shadowElevation = 8.dp,
                 modifier = Modifier.graphicsLayer {
                     val fraction = progress.value
-                    scaleX = 0.97f + 0.03f * fraction
-                    scaleY = scaleX
+                    if (stretch) {
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                        scaleY = 0.94f + 0.06f * fraction
+                    } else {
+                        scaleX = 0.97f + 0.03f * fraction
+                        scaleY = scaleX
+                    }
                     alpha = fraction
                 }
             ) {
@@ -466,7 +447,7 @@ fun dangerRed(th: AppColors): Color = if (th.dark) Color(0xFFEF5350) else Color(
 
 /** 设置分组标题：强调色小竖条 + 图标 + 标题，统一节奏（比纯文字更有层次） */
 @Composable
-fun SectionTitle(text: String, color: Color, icon: String = "") {
+fun SectionTitle(text: String, color: Color, icon: SheetGlyph? = null) {
     Row(
         modifier = Modifier.padding(top = 18.dp, bottom = 8.dp).padding(start = 2.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -479,8 +460,8 @@ fun SectionTitle(text: String, color: Color, icon: String = "") {
                 .background(color)
         )
         Spacer(Modifier.width(7.dp))
-        if (icon.isNotEmpty()) {
-            Text(icon, fontSize = 13.sp)
+        if (icon != null) {
+            SheetIcon(icon, color, 15.dp)
             Spacer(Modifier.width(5.dp))
         }
         Text(text, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = color)
@@ -504,7 +485,7 @@ fun SettingsCard(th: AppColors, content: @Composable ColumnScope.() -> Unit) {
 @Composable
 fun SettingsRow(
     th: AppColors,
-    icon: String,
+    icon: SheetGlyph,
     iconColor: Color,
     title: String,
     subtitle: String? = null,
@@ -523,7 +504,7 @@ fun SettingsRow(
                 .clip(RoundedCornerShape(9.dp))
                 .background(iconColor.copy(alpha = if (th.dark) 0.26f else 0.18f)),
             contentAlignment = Alignment.Center
-        ) { Text(icon, fontSize = 15.sp) }
+        ) { SheetIcon(icon, if (th.dark) iconColor else th.textSecondary, 17.dp) }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = th.textPrimary)
@@ -553,7 +534,7 @@ fun SettingsDivider(th: AppColors) {
 @Composable
 fun SettingsSwitchRow(
     th: AppColors,
-    icon: String,
+    icon: SheetGlyph,
     iconColor: Color,
     title: String,
     checked: Boolean,
@@ -572,14 +553,14 @@ fun SettingsSwitchRow(
 /** 右侧值 + 箭头（表示"点进去还能改"） */
 @Composable
 fun SettingsChevron(th: AppColors) {
-    Text("›", fontSize = 18.sp, color = th.textSecondary.copy(alpha = 0.7f))
+    SheetIcon(SheetGlyph.Arrow, th.textSecondary, 17.dp)
 }
 
 /** 设置里的输入框：左侧图标 + 统一圆角/边框，与设置行同宽同边距，整体更整齐 */
 @Composable
 fun SettingField(
     th: AppColors,
-    icon: String,
+    icon: SheetGlyph,
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
@@ -593,7 +574,7 @@ fun SettingField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(label, fontSize = 12.sp) },
-        leadingIcon = { Text(icon, fontSize = 15.sp) },
+        leadingIcon = { SheetIcon(icon, th.textSecondary, 18.dp) },
         singleLine = singleLine,
         shape = RoundedCornerShape(12.dp),
         textStyle = androidx.compose.material3.LocalTextStyle.current.copy(
@@ -617,16 +598,16 @@ fun SettingField(
 
 /** 弹窗标题：可选图标 + 标题，统一各弹窗的顶部排版 */
 @Composable
-fun DialogHeader(th: AppColors, title: String, icon: String = "") {
+fun DialogHeader(th: AppColors, title: String, icon: SheetGlyph? = null) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        if (icon.isNotEmpty()) {
+        if (icon != null) {
             Box(
                 Modifier
                     .size(30.dp)
                     .clip(RoundedCornerShape(9.dp))
                     .background(th.accent.copy(alpha = if (th.dark) 0.26f else 0.16f)),
                 contentAlignment = Alignment.Center
-            ) { Text(icon, fontSize = 15.sp) }
+            ) { SheetIcon(icon, th.accent, 17.dp) }
             Spacer(Modifier.width(10.dp))
         }
         Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = th.textPrimary)
@@ -693,87 +674,3 @@ internal fun AppColors.todayColumn(): Modifier = if (deer) {
 } else Modifier.background(todayTint)
 
 /** 按可用宽度分列，缩略图使用当前明暗模式下的真实背景和课程色。 */
-@Composable
-fun PaletteSwatchRow(
-    th: AppColors,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    onCustom: () -> Unit
-) {
-    val previews = remember(th.dark) { PALETTE_NAMES.indices.map { appColors(th.dark, it, -1) } }
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp)) {
-        val columns = when {
-            maxWidth < 184.dp -> 2
-            maxWidth < 248.dp -> 3
-            else -> 4
-        }
-        Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            PALETTE_NAMES.indices.chunked(columns).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    row.forEach { index ->
-                        val selected = index == selectedIndex
-                        val preview = previews[index]
-                        val shape = RoundedCornerShape(10.dp)
-                        Column(
-                            Modifier.weight(1f).clip(shape)
-                                .selectable(selected = selected, role = Role.RadioButton) { onSelect(index) }
-                                .padding(horizontal = 3.dp, vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Box(
-                                Modifier.fillMaxWidth().height(34.dp).clip(shape)
-                                    .background(preview.bg)
-                                    .border(if (selected) 2.dp else 1.dp, if (selected) th.accent else th.divider, shape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (preview.scene != ThemeScene.Plain) {
-                                    ThemeMark(preview, Modifier.size(26.dp))
-                                } else {
-                                    Row(
-                                        Modifier.fillMaxWidth(0.74f),
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        for (k in listOf(0, 3, 6)) {
-                                            val (bg, text) = preview.cardColors[k]
-                                            Spacer(
-                                                Modifier.weight(1f).height(if (k == 3) 21.dp else 14.dp)
-                                                    .clip(RoundedCornerShape(3.dp)).background(bg)
-                                                    .border(1.dp, text.copy(alpha = 0.18f), RoundedCornerShape(3.dp))
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                PALETTE_NAMES[index],
-                                fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1,
-                                color = if (selected) th.textPrimary else th.textSecondary,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
-                    }
-                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-            val custom = selectedIndex == -1
-            val shape = RoundedCornerShape(10.dp)
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 3.dp).clip(shape)
-                    .background(th.surface)
-                    .border(if (custom) 2.dp else 1.dp, if (custom) th.accent else th.divider, shape)
-                    .selectable(selected = custom, role = Role.RadioButton, onClick = onCustom)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("自定义", fontSize = 12.sp, lineHeight = 16.sp, color = th.textPrimary,
-                    fontWeight = if (custom) FontWeight.Bold else FontWeight.Normal)
-                Spacer(Modifier.width(12.dp))
-                val rainbow = remember { Brush.horizontalGradient((0..360 step 60).map { Color.hsl(it.toFloat(), 0.68f, 0.70f) }) }
-                Spacer(Modifier.weight(1f).height(8.dp).background(rainbow, RoundedCornerShape(4.dp)))
-            }
-        }
-    }
-}
-

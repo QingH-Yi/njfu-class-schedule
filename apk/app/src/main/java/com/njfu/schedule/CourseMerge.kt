@@ -23,7 +23,7 @@ fun mergeSameNameVertical(dayCourses: List<Course>): List<Course> {
             last.name.trim() == c.name.trim() &&
             last.endPeriod + 1 == c.startPeriod
         ) {
-            out[out.size - 1] = last.copy(endPeriod = maxOf(last.endPeriod, c.endPeriod))
+            out[out.size - 1] = last.copy(endPeriod = c.endPeriod, endTime = c.endTime)
         } else {
             out.add(c)
         }
@@ -34,14 +34,16 @@ fun mergeSameNameVertical(dayCourses: List<Course>): List<Course> {
 /**
  * 本周内与 target 同名的所有课（同名判定：去首尾空格后完全相等）。
  * 用于编辑联动：改一节 → 本周所有同名课一起改。
- * 含整周安排（day=0）；周次为空的课视为全学期、总是命中。
+ * 普通课、整周实习、整周实验各自联动，防止保存普通课时段时覆盖没有节次的整周安排。
+ * 周次为空的课视为全学期、总是命中。
  */
 fun sameNameCoursesThisWeek(schedule: Schedule, target: Course, week: Int): List<Course> {
     val key = target.name.trim()
     // 非所选周的课仍可打开详情，但不能联动修改这一周的其他同名课。
     if (key.isEmpty() || (target.weeks.isNotEmpty() && week !in target.weeks)) return emptyList()
     return schedule.courses.filter {
-        it.name.trim() == key && (it.weeks.isEmpty() || week in it.weeks)
+        it.name.trim() == key && it.isIntern == target.isIntern && it.isLab == target.isLab &&
+            (it.weeks.isEmpty() || week in it.weeks)
     }
 }
 

@@ -155,12 +155,52 @@ class RepositoryEditTest {
     }
 
     @Test
+    fun regularClassSyncPreservesTheWholeWeekArrangementOfTheSameName() {
+        val intern = internCourse()
+        val timed = intern.copy(id = "timed", day = 3, endPeriod = 2)
+        Repository.saveSchedule(Schedule(courses = listOf(intern, timed)))
+        Repository.editCourseSameName(
+            timed, "专业实习", "蒋小川", "新教室", slots = listOf(Triple(3, 1, 2)),
+            weeks = timed.weeks, onlyThisWeek = false, currentWeek = 7
+        )
+        val classes = Repository.loadSchedule().courses
+        assertEquals(intern.weeks, classes.single { it.isIntern }.weeks)
+        assertEquals("新教室", classes.single { it.day == 3 }.location)
+    }
+
+    @Test
+    fun movingOneWeekUsesNewPeriodTimeOnlyInThatWeek() {
+        val c = Course("a", "高数", "", "", 1, 1, 2, listOf(1, 2), "08:05", "09:45")
+        Repository.saveSchedule(Schedule(termStartMonday = "2026-08-31", courses = listOf(c)))
+        Repository.editCourse(
+            c, "高数", "", "", slots = listOf(Triple(1, 3, 4)), weeks = listOf(2),
+            onlyThisWeek = true, currentWeek = 2
+        )
+        val calendar = IcsExport.buildIcs(Repository.loadSchedule(), "xz")
+        assertTrue("其余周次仍保留原课的具体时间", "DTSTART:20260831T080500" in calendar)
+        assertTrue("新节次按校区计算开始时间", "DTSTART:20260907T100000" in calendar)
+        assertTrue("新节次按校区计算结束时间", "DTEND:20260907T114000" in calendar)
+    }
+
+    @Test
     fun overlappingDuplicatesKeepNoteAndAllTermCoverage() {
         val original = internCourse().copy(weeks = emptyList())
         val duplicate = original.copy(id = "copy", weeks = listOf(8), note = "带工具")
         val merged = unionSameSlotCourses(listOf(original, duplicate)).single()
         assertTrue(merged.weeks.isEmpty())
         assertEquals("带工具", merged.note)
+    }
+
+    @Test
+    fun automaticWeekIncludesSundayOnEitherWeekStart() {
+        Repository.weekOverride = 0
+        val sunday = java.time.LocalDate.of(2026, 9, 6)
+        for (startsSunday in listOf(false, true)) {
+            Repository.weekStartSunday = startsSunday
+            val week = resolveCurrentWeek("2026-08-31", sunday)
+            assertEquals(if (startsSunday) 2 else 1, week)
+            assertTrue(sunday in weekDates("2026-08-31", week, startsSunday))
+        }
     }
 
     @Test

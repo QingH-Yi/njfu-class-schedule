@@ -118,6 +118,73 @@ class RepositoryBugfixTest {
         assertEquals("单双周两个老师的同名课都要在", setOf("张三", "李四"), teachers)
     }
 
+    @Test
+    fun manualAddFillsOnlyMissingWeeksAtTheSameSlot() {
+        val odd = math.copy(weeks = listOf(1, 3), note = "单周作业")
+        val extra = math.copy(id = "new", teacher = "周老师", weeks = listOf(1, 2, 3, 4))
+        Repository.saveSchedule(Schedule(courses = listOf(odd)))
+        assertEquals(1, Repository.addCourses(listOf(extra), ""))
+        assertEquals(0, Repository.addCourses(listOf(extra), ""))
+        Repository.replaceCourses(listOf(odd), "", keepEdited = true)
+        val courses = Repository.loadSchedule().courses
+        assertEquals(2, courses.size)
+        assertEquals("单周作业", courses.single { it.weeks == listOf(1, 3) }.note)
+        assertEquals("周老师", courses.single { it.weeks == listOf(2, 4) }.teacher)
+    }
+
+    @Test
+    fun refreshedIdsAndReorderedWeeksKeepMetadataWithItsOwnCourse() {
+        val odd = math.copy(weeks = listOf(1, 3), note = "单周", credit = "2")
+        val even = math.copy(id = "even", weeks = listOf(2, 4), note = "双周", credit = "3")
+        Repository.saveSchedule(Schedule(courses = listOf(odd, even)))
+        Repository.replaceCourses(listOf(
+            math.copy(id = "new-even", weeks = even.weeks),
+            math.copy(id = "new-odd", weeks = odd.weeks)
+        ), "", keepEdited = true)
+        Repository.updateCourseMeta(odd, "新单周", "4")
+        val courses = Repository.loadSchedule().courses
+        assertEquals("新单周" to "4", courses.single { it.id == "new-odd" }.let { it.note to it.credit })
+        assertEquals("双周" to "3", courses.single { it.id == "new-even" }.let { it.note to it.credit })
+    }
+
+    @Test
+    fun deletingOneGroupDoesNotEraseItsSameSlotSiblingOnRefreshOrRestore() {
+        val odd = math.copy(weeks = listOf(1, 3), note = "单周")
+        val even = math.copy(id = "even", teacher = "周老师", weeks = listOf(2, 4), note = "双周")
+        val fresh = listOf(odd.copy(note = null), even.copy(note = null))
+        Repository.saveSchedule(Schedule(courses = listOf(odd, even)))
+        Repository.deleteCourse(odd, onlyThisWeek = false, currentWeek = 3, syncSameName = false)
+        Repository.replaceCourses(fresh, "", keepEdited = true)
+        assertEquals("双周", Repository.loadSchedule().courses.single().note)
+        Repository.replaceCourses(fresh, "", keepEdited = false)
+        assertEquals(listOf("单周", "双周"), Repository.loadSchedule().courses.map { it.note })
+    }
+
+    @Test
+    fun staleDeleteDoesNotTargetAnotherWeeksCourse() {
+        val stale = math.copy(id = "old", weeks = listOf(1))
+        Repository.saveSchedule(Schedule(courses = listOf(math.copy(weeks = listOf(2)))))
+        Repository.deleteCourse(stale, onlyThisWeek = false, currentWeek = 1, syncSameName = true)
+        assertEquals(listOf(2), Repository.loadSchedule().courses.single().weeks)
+        assertTrue(Repository.deletedKeys().isEmpty())
+    }
+
+    @Test
+    fun manuallyRestoredSlotSurvivesRefreshAlongsideSameDayCourse() {
+        val afternoon = math.copy(id = "after", startPeriod = 5, endPeriod = 6)
+        Repository.saveSchedule(Schedule(courses = listOf(math, afternoon)))
+        Repository.deleteCourse(math, onlyThisWeek = false, currentWeek = 3, syncSameName = false)
+        Repository.replaceCourses(listOf(math, afternoon), "", keepEdited = true)
+        assertEquals(5, Repository.loadSchedule().courses.single().startPeriod)
+        val manual = math.copy(id = "manual", location = "新教室", weeks = listOf(3))
+        Repository.addCourses(listOf(manual), "")
+        Repository.replaceCourses(listOf(math, afternoon), "", keepEdited = true)
+        val courses = Repository.loadSchedule().courses
+        assertEquals(2, courses.size)
+        assertEquals(listOf(3), courses.single { it.location == "新教室" }.weeks)
+        assertEquals("after", courses.single { it.startPeriod == 5 }.id)
+    }
+
     // ---- 3) 课表 JSON 损坏：不能返回空课表，更不能被后续保存清库 ----
 
     @Test

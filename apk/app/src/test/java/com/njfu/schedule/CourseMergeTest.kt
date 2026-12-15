@@ -41,6 +41,16 @@ class CourseMergeTest {
     }
 
     @Test
+    fun mergedClassEndsAtTheLastPeriodTime() {
+        val merged = mergeSameNameVertical(listOf(
+            c("a", "高数", 1, 1, 2).copy(startTime = "08:00", endTime = "09:40"),
+            c("b", "高数", 1, 3, 4).copy(startTime = "10:00", endTime = "11:40")
+        )).single()
+        assertEquals("08:00", merged.startTime)
+        assertEquals("11:40", merged.endTime)
+    }
+
+    @Test
     fun gapBetweenSameNameDoesNotMerge() {
         // 高数 1-2 与 5-6（中间空档）→ 不合并
         val merged = mergeSameNameVertical(

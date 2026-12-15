@@ -1,13 +1,48 @@
 package com.njfu.schedule
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
-/**
- * 日期条↔课表换算的纯函数回归：一周起点（周一/周日）的日期排列。
- * （旧的 pagerPosFromDay 已随日期条改 requestScrollToItem 删除。）
- */
+/** 节次分组、周次输入与一周起点的纯函数回归。 */
 class ScheduleMathTest {
+
+    @Test
+    fun slotsToRunsKeepsGapsAndSortsDays() {
+        val selected = setOf(7 to 11, 1 to 5, 1 to 1, 2 to 2, 1 to 2, 1 to 6)
+        assertEquals(
+            listOf(Triple(1, 1, 2), Triple(1, 5, 6), Triple(2, 2, 2), Triple(7, 11, 11)),
+            slotsToRuns(selected)
+        )
+        assertEquals(emptyList<Triple<Int, Int, Int>>(), slotsToRuns(emptySet()))
+    }
+
+    @Test
+    fun editedWeeksDistinguishInvalidInputFromWholeTerm() {
+        assertEquals(emptyList<Int>(), parseEditedWeeks("  "))
+        assertEquals(listOf(1, 3, 5, 8, 10, 53), parseEditedWeeks("第1～5单周，10-8双、53"))
+        assertEquals(listOf(1, 2, 3, 18), parseEditedWeeks("1 - 3, 18, 3"))
+        for (bad in listOf("0", "54", "1-54", "2-5,99", "1-", "1,,3", "abc", "1x3", "2单周", "1-2147483647")) {
+            assertNull(bad, parseEditedWeeks(bad))
+        }
+    }
+
+    @Test(timeout = 2000)
+    fun importedWeekRangesAreClippedBeforeExpansion() {
+        assertEquals(listOf(52, 53), parseWeekNumbers("2147483647-52"))
+        assertEquals(listOf(51, 53), parseWeekNumbers("51-2147483647", oddOnly = true))
+        assertEquals(emptyList<Int>(), parseWeekNumbers("54-2147483647"))
+    }
+
+    @Test
+    fun campusHighlightChangesAtClassBoundaries() {
+        val start = java.time.LocalTime.of(8, 0)
+        assertEquals(1, nowPeriodIndex("xz", start))
+        assertEquals(-1, nowPeriodIndex("bm", start))
+        assertEquals(1, nowPeriodIndex("bm", start.plusMinutes(30)))
+        assertEquals(-1, nowPeriodIndex("xz", start.plusMinutes(45)))
+        assertEquals(2, nowPeriodIndex("ha", start.plusMinutes(55)))
+    }
 
     @Test
     fun lastWeekHasSevenDatesForBothWeekStarts() {

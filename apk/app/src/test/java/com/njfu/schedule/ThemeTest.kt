@@ -23,23 +23,50 @@ class ThemeTest {
     }
 
     @Test
-    fun tenThemesDefined() {
-        assertEquals("10 套主题", 10, PALETTE_NAMES.size)
-        assertEquals(10, PALETTES.size)
-        // 名字不重复
-        assertEquals("主题名不该重复", PALETTE_NAMES.size, PALETTE_NAMES.toSet().size)
-        // 新增的 4 套都在
-        listOf("晨雾", "奶油", "薄荷", "暮色").forEach {
-            assertTrue("应包含主题 $it", it in PALETTE_NAMES)
-        }
+    fun starryThemeIsAppendedToExistingPalettes() {
+        assertEquals(11, PALETTE_NAMES.size)
+        assertEquals(PALETTE_NAMES.size, PALETTES.size)
+        assertEquals("星空", PALETTE_NAMES.last())
+        assertEquals(PALETTE_NAMES.size, PALETTE_NAMES.toSet().size)
     }
 
     @Test
     fun oldPaletteIdsStillValid() {
-        // 老用户存的是 0..5（马卡龙..珊瑚），不能因为新增主题而错位
-        val oldNames = listOf("马卡龙", "海盐", "樱花", "抹茶", "薰衣草", "珊瑚")
+        val oldNames = listOf("马卡龙", "海盐", "樱花", "抹茶", "薰衣草", "珊瑚", "晨雾", "奶油", "薄荷", "暮色")
         oldNames.forEachIndexed { i, n ->
             assertEquals("老 paletteId=$i 应仍是 $n", n, PALETTE_NAMES[i])
+        }
+    }
+
+    @Test
+    fun starrySupportsLightDarkAndCustomOverrides() {
+        val id = PALETTE_NAMES.indexOf("星空")
+        for (dark in listOf(false, true)) {
+            val th = appColors(dark, id, -1)
+            assertTrue(th.starry)
+            assertEquals(dark, th.dark)
+            assertTrue(contrast(th.textSecondary, th.bg) >= 4.5)
+            assertTrue(contrast(th.accent, th.surface) >= 4.5)
+            assertNotEquals(appColors(dark, id - 1, -1).bg, th.bg)
+            assertEquals(appColors(dark, 0, 213), appColors(dark, id, 213))
+            assertTrue(!appColors(dark, id, 213).starry)
+        }
+    }
+
+    @Test
+    fun customColorsAndAccentLabelsAreReadable() {
+        for (dark in listOf(false, true)) {
+            for (id in PALETTE_NAMES.indices) {
+                val th = appColors(dark, id, -1)
+                assertTrue(contrast(th.accent, th.onAccent) >= 4.5)
+            }
+            for (hue in 0..359) {
+                val th = appColors(dark, 0, hue)
+                assertTrue(contrast(th.accent, th.onAccent) >= 4.5)
+                (th.cardColors + cardColorFromHue(hue.toFloat(), dark)).forEach { (bg, fg) ->
+                    assertTrue("dark=$dark hue=$hue contrast=${contrast(bg, fg)}", contrast(bg, fg) >= 4.5)
+                }
+            }
         }
     }
 

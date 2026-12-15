@@ -54,11 +54,11 @@ class ImportActivity : ComponentActivity() {
             status = TextView(this).apply {
                 setPadding(dp(16), dp(10), dp(16), dp(10))
                 background = GradientDrawable().apply {
-                    setColor(if (th.dark) 0xF038312B.toInt() else 0xF2FFFFFF.toInt())
+                    setColor(th.surface.copy(alpha = 0.96f).toArgb())
                     cornerRadius = dp(18).toFloat()
                 }
                 textSize = 12.5f
-                setTextColor(if (th.dark) 0xFFEFE6DB.toInt() else 0xFF6B584C.toInt())
+                setTextColor(th.textPrimary.toArgb())
                 text = "正在高速抓取课表…"
             }
             val root = FrameLayout(this).apply { setBackgroundColor(th.bg.toArgb()) }
@@ -87,7 +87,7 @@ class ImportActivity : ComponentActivity() {
                             }
                         } catch (_: Exception) {}
                     }
-                    val secs = String.format("%.1f", (System.currentTimeMillis() - t0) / 1000.0)
+                    val secs = String.format(java.util.Locale.ROOT, "%.1f", (System.currentTimeMillis() - t0) / 1000.0)
                     runOnUiThread {
                         status.text = "导入成功：${parsed.courses.size} 门课（${secs}s）"
                         setResult(RESULT_OK)
@@ -178,7 +178,7 @@ class ImportActivity : ComponentActivity() {
             text = "⬇ 抓取课表"
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFFFFFFFF.toInt())
+            setTextColor(th.onAccent.toArgb())
             background = GradientDrawable().apply {
                 setColor(th.accent.toArgb())
                 cornerRadius = dp(24).toFloat()
@@ -195,11 +195,11 @@ class ImportActivity : ComponentActivity() {
         status = TextView(this).apply {
             setPadding(dp(16), dp(10), dp(16), dp(10))
             background = GradientDrawable().apply {
-                setColor(if (th.dark) 0xF038312B.toInt() else 0xF2FFFFFF.toInt())
+                setColor(th.surface.copy(alpha = 0.96f).toArgb())
                 cornerRadius = dp(18).toFloat()
             }
             textSize = 12f
-            setTextColor(if (th.dark) 0xFFEFE6DB.toInt() else 0xFF6B584C.toInt())
+            setTextColor(th.textPrimary.toArgb())
             text = "正在打开教务系统…"
         }
         val statusLp = FrameLayout.LayoutParams(

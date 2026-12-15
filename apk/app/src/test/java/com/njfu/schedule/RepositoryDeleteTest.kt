@@ -110,6 +110,23 @@ class RepositoryDeleteTest {
     }
 
     @Test
+    fun deletingLastWeekSurvivesRefreshAndKeepsAnotherWeeksNotes() {
+        val once = Course("a", "晨训", "体育部", "操场", 5, 1, 2, listOf(5), note = "测验", credit = "1")
+        val other = once.copy(id = "b", weeks = listOf(6), note = "带跳绳", credit = "2")
+        Repository.saveSchedule(Schedule(courses = listOf(once, other)))
+        Repository.deleteCourse(once, onlyThisWeek = true, currentWeek = 5, syncSameName = false)
+        val fresh = listOf(once, other).map { it.copy(id = "new-${it.id}", note = null, credit = null) }
+        Repository.replaceCourses(fresh, "", keepEdited = true)
+        val remaining = Repository.loadSchedule().courses
+        assertEquals("刷新时第 5 周不能重新出现", listOf(6), remaining.flatMap { it.weeks })
+        assertEquals("带跳绳", remaining.single().note)
+        Repository.replaceCourses(fresh, "", keepEdited = false)
+        val restored = Repository.loadSchedule().courses
+        assertEquals(listOf("测验", "带跳绳"), restored.map { it.note })
+        assertEquals(listOf("1", "2"), restored.map { it.credit })
+    }
+
+    @Test
     fun deleteThisWeekSyncSameNameRemovesWholeGroupWeek() {
         seed()
         val c = Repository.loadSchedule().courses.first { it.id == "g1" }

@@ -13,7 +13,7 @@
 4. 生成的 APK 在 `app/build/outputs/apk/debug/app-debug.apk`，直接发到手机安装即可。
 
 > 想要正式签名的 release 版：`Build → Generate Signed App Bundle / APK`，按提示创建密钥即可。
-> 命令行方式（可选）：`gradlew assembleDebug`（需已装 JDK 17）。
+> 命令行方式可在 `apk` 目录运行 `gradle assembleDebug`。在 Windows 上，如果项目路径含中文且构建工具拒绝该路径，可使用 `gradle '-Pandroid.overridePathCheck=true' assembleDebug`。
 
 ## 使用说明
 
@@ -23,7 +23,8 @@
 4. 打开「设置」：填学号密码、勾选「保存密码」「打开时自动更新课表」。
    - 之后每次打开 App 会自动登录抓取一次（会话没过期时秒更）；
    - 会话过期且有验证码时，自动更新会静默失败（保持旧课表），点右上角刷新按钮手动导入即可。
-5. 顶栏 📍 图标切换校区；设置里可改「第一周周一」日期或手动指定当前周。
+5. 点左上角的校区名切换校区。设置里可改「第一周周一」日期或手动指定当前周。
+6. 在「设置 → 色系」选「星空」，选择浅色、深色或跟随系统，点击保存。已选本机背景图片时，可在「背景图片」中清除图片以显示星空。
 
 ## 技术结构
 

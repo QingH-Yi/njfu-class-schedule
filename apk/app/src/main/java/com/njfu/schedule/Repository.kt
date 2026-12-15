@@ -99,11 +99,23 @@ object Repository {
         )
     }
 
-    /** 按 id 找课；找不到（后台重抓会重新生成 id，弹窗开着时数据可能被覆盖）按 名称|星期|起始节 兜底 */
+    private fun Course.overlapsWeeks(other: Course): Boolean =
+        weeks.isEmpty() || other.weeks.isEmpty() || weeks.any { it in other.weeks }
+
+    // 同一位置可能有单双周两组课。重抓换 id 后不能把一组的备忘录、编辑或删除套到另一组上。
+    private fun matchAtSlot(candidates: List<Course>, target: Course): Course? =
+        candidates.filter { it.overlapsWeeks(target) }.maxWithOrNull(
+            compareBy<Course>({ it.weeks == target.weeks }, { it.teacher == target.teacher },
+                { it.location == target.location }, { it.endPeriod == target.endPeriod })
+        )
+
+    /** 按 id 找课；后台重抓会重新生成 id，弹窗开着时按位置和周次兜底。 */
     private fun findCourseIndex(courses: List<Course>, course: Course): Int {
         val byId = courses.indexOfFirst { it.id == course.id }
         if (byId >= 0) return byId
-        return courses.indexOfFirst { courseKeyOf(it) == courseKeyOf(course) }
+        val key = courseKeyOf(course)
+        val match = matchAtSlot(courses.filter { courseKeyOf(it) == key }, course) ?: return -1
+        return courses.indexOf(match)
     }
 
     fun saveSchedule(s: Schedule) {
@@ -115,15 +127,19 @@ object Repository {
         val list = cur.courses.toMutableList()
         var added = 0
         for (nc in newCourses) {
-            val dup = list.firstOrNull {
-                it.name == nc.name && it.day == nc.day && it.startPeriod == nc.startPeriod
+            val key = courseKeyOf(nc)
+            val existing = list.filter { courseKeyOf(it) == key }
+            // 同一格可以先加单周，再加双周。只跳过已安排的周次，空列表代表全学期。
+            if (existing.any { it.weeks.isEmpty() }) continue
+            val weeks = if (existing.isEmpty()) nc.weeks else {
+                val occupied = existing.flatMap { it.weeks }.toSet()
+                val missing = nc.weeks.ifEmpty { (1..53).toList() }.filterNot { it in occupied }
+                if (missing.isEmpty()) continue
+                missing
             }
-            if (dup == null) {
-                // 手动加的课视为"用户编辑过"：重抓/自动更新时默认保留，不会被教务数据悄悄覆盖掉
-                list.add(nc.copy(edited = true)); added++
-                // 同位置的"已删除"记录一并撤销（删了又手动加回来 = 用户要它）
-                forgetDeletedKeys(listOf(courseKeyOf(nc)))
-            }
+            list.add(nc.copy(weeks = weeks, edited = true))
+            added++
+            forgetDeletedKeys(listOf(key))
         }
         val newTerm = if (term.isNotEmpty() && cur.term.isEmpty()) term else cur.term
         saveSchedule(cur.copy(term = newTerm, courses = list))
@@ -132,47 +148,35 @@ object Repository {
 
     fun replaceCourses(newCourses: List<Course>, term: String, keepEdited: Boolean = false) {
         val cur = loadSchedule()
-        // 整表覆盖时保留用户写的备忘录和学分（按 名称|星期|起始节 匹配旧课）
-        val meta = cur.courses.associate {
-            val k = "${it.name}|${it.day}|${it.startPeriod}"
-            k to ((it.note ?: "") to (it.credit ?: ""))
-        }
-        var merged = newCourses.map {
-            val m = meta["${it.name}|${it.day}|${it.startPeriod}"]
-            it.copy(note = m?.first ?: "", credit = m?.second ?: "")
+        // 整表覆盖时保留用户写的备忘录和学分，按位置和周次匹配旧课。
+        val bySlot = cur.courses.groupBy(::courseKeyOf)
+        val restore = if (keepEdited) emptyMap() else deletedMeta()
+        var merged = newCourses.map { c ->
+            val key = courseKeyOf(c)
+            val old = matchAtSlot(bySlot[key].orEmpty(), c)
+            // 恢复删除时只给缺失的课找回备忘录，不能覆盖另一组周次仍在使用的内容。
+            val saved = if (old == null) restore[key] else null
+            c.copy(
+                note = old?.note ?: saved?.first?.ifEmpty { null } ?: c.note,
+                credit = old?.credit ?: saved?.second?.ifEmpty { null } ?: c.credit
+            )
         }
         if (keepEdited) {
-            // 保留用户手动改过的课：教务里被某条手改课"占据"的课不导入，再把手改的追加回去。
-            // 占据 = 同名 + 同星期 + 周次有交集（同一门课的同一批周次）。
-            // 不能只按 名称|星期|起始节 键挡：挪过节次的课会漏（教务旧位置"幽灵课"被导回）；
-            // 也不能要求时段重叠：挪槽后新旧时段本来就不重叠。周次不交集的同名课（单双周
-            // 不同老师）不受影响。
+            val deleted = deletedKeys()
             val edited = cur.courses.filter { it.edited }
-            if (edited.isNotEmpty()) {
-                merged = merged.filter { nw ->
-                    edited.none { e ->
-                        e.name.trim() == nw.name.trim() && e.day == nw.day &&
-                            (e.weeks.isEmpty() || nw.weeks.isEmpty() ||
-                                e.weeks.intersect(nw.weeks.toSet()).isNotEmpty())
-                    }
-                } + edited
-            }
-            // 用户整学期删掉的课：抓回来的同位置课不再导入，否则"删了又回来"
-            val dk = deletedKeys()
-            if (dk.isNotEmpty()) merged = merged.filter { courseKeyOf(it) !in dk }
-        } else {
-            // 按教务数据重置：删过的课若选择恢复，把墓碑存档的备忘录/学分原样带回来
-            val meta = deletedMeta()
-            if (meta.isNotEmpty()) {
-                merged = merged.map { c ->
-                    meta[courseKeyOf(c)]?.let { (n, cr) ->
-                        c.copy(
-                            note = n.ifEmpty { c.note },
-                            credit = cr.ifEmpty { c.credit }
-                        )
-                    } ?: c
+            // 删除记录只拦教务数据。同一位置本地仍保留的课（如双周课）继续显示。
+            val kept = cur.courses.filter { it.edited || courseKeyOf(it) in deleted }
+            merged = merged.filter { nw ->
+                val key = courseKeyOf(nw)
+                if (key in deleted) return@filter false
+                // 同一天还有一节未改过的同名课时，按原位置保留它。
+                if (bySlot[key].orEmpty().any { !it.edited && it.weeks == nw.weeks }) return@filter true
+                // 挪过节次的课，不能在原位置再导一份。单双周等周次无交集的课仍可导入。
+                edited.none { e ->
+                    e.name.trim() == nw.name.trim() && e.day == nw.day && e.overlapsWeeks(nw)
                 }
-            }
+            } + kept
+        } else {
             // 已删记录一并清掉
             clearDeletedKeys()
             sp.edit().remove(K_DELETED_META).apply()
@@ -215,6 +219,17 @@ object Repository {
         return if (remaining.isEmpty()) null else copy(weeks = remaining, edited = true)
     }
 
+    // 教务给出的具体时间只适用原来的节次。改节次后让详情和日历导出按校区作息重新计算。
+    private fun Course.atSlot(day: Int, start: Int, end: Int): Course {
+        val keepTime = start == startPeriod && end == endPeriod && (day == 0) == (this.day == 0)
+        return copy(
+            day = day, startPeriod = start, endPeriod = end,
+            startTime = if (keepTime) startTime else "",
+            endTime = if (keepTime) endTime else "",
+            kind = if (day == 0) kind else ""
+        )
+    }
+
     fun editCourse(
         course: Course, name: String, teacher: String, location: String, credit: String? = null,
         slots: List<Triple<Int, Int, Int>>, weeks: List<Int>, onlyThisWeek: Boolean, currentWeek: Int
@@ -251,9 +266,8 @@ object Repository {
             // 整周安排不选时段时仍为 day=0，也必须按所选范围拆分。
             val runs = norm.ifEmpty { listOf(Triple(c.day, c.startPeriod, c.endPeriod)) }
             runs.forEachIndexed { index, (day, start, end) ->
-                out.add(updated.copy(
-                    id = if (!onlyThisWeek && index == 0) c.id else UUID.randomUUID().toString().take(8),
-                    day = day, startPeriod = start, endPeriod = end
+                out.add(updated.atSlot(day, start, end).copy(
+                    id = if (!onlyThisWeek && index == 0) c.id else UUID.randomUUID().toString().take(8)
                 ))
             }
         }
@@ -276,13 +290,13 @@ object Repository {
         slots: List<Triple<Int, Int, Int>>, weeks: List<Int>, onlyThisWeek: Boolean, currentWeek: Int
     ) {
         val cur = loadSchedule()
-        val group = sameNameCoursesThisWeek(cur, course, currentWeek)
+        val anchor = cur.courses.getOrNull(findCourseIndex(cur.courses, course)) ?: return
+        val group = sameNameCoursesThisWeek(cur, anchor, currentWeek)
         if (group.size <= 1) {
             editCourse(course, name, teacher, location, credit, slots, weeks, onlyThisWeek, currentWeek)
             return
         }
         val groupIds = group.map { it.id }.toSet()
-        val anchor = group.firstOrNull { it.id == course.id } ?: group.first()
         val nm = name.trim().ifEmpty { anchor.name }
         // 老师/教室留空 = 保留原值（组里取第一个非空的），防止编辑时误把已有老师/教室清掉
         val tc = teacher.trim().ifEmpty { group.firstOrNull { it.teacher.isNotBlank() }?.teacher ?: "" }
@@ -318,11 +332,10 @@ object Repository {
                         it.day == sl.first && it.startPeriod == sl.second
                     } ?: anchor
                     replacements.add(
-                        Course(
+                        original.atSlot(sl.first, sl.second, sl.third).copy(
                             id = if (!onlyThisWeek && i == 0) anchor.id else UUID.randomUUID().toString().take(8),
-                            name = nm, teacher = tc, location = lo, note = original.note,
+                            name = nm, teacher = tc, location = lo,
                             credit = if (cr0 == null) original.credit else cr0.ifEmpty { null },
-                            day = sl.first, startPeriod = sl.second, endPeriod = sl.third,
                             weeks = if (onlyThisWeek) listOf(currentWeek) else ws, edited = true
                         )
                     )
@@ -336,13 +349,13 @@ object Repository {
      * 删除课程。
      * onlyThisWeek=false：整学期删除 —— 直接移除，并记入"已删除"位置，重抓/自动更新不再导回
      *                     （用户在手动导入时选"用教务的"重置，才会恢复）。
-     * onlyThisWeek=true ：只删本周 —— 把这一周从周次里拆掉并标 edited；周次删空则整门移除。
+     * onlyThisWeek=true ：只删本周 —— 把这一周从周次里拆掉并标 edited；周次删空则记录删除。
      * syncSameName=true ：本周内所有同名课一起删。
      */
     fun deleteCourse(course: Course, onlyThisWeek: Boolean, currentWeek: Int, syncSameName: Boolean) {
         val cur = loadSchedule()
-        val selfIdx = findCourseIndex(cur.courses, course)
-        val self = if (selfIdx >= 0) cur.courses[selfIdx] else course
+        val self = cur.courses.getOrNull(findCourseIndex(cur.courses, course)) ?: return
+        if (onlyThisWeek && self.weeks.isNotEmpty() && currentWeek !in self.weeks) return
         val targets = if (syncSameName) {
             val group = sameNameCoursesThisWeek(cur, self, currentWeek)
             if (group.any { it.id == self.id }) group else group + self
@@ -351,19 +364,20 @@ object Repository {
         }
         if (targets.isEmpty()) return
         val ids = targets.map { it.id }.toSet()
-        val out = ArrayList<Course>(cur.courses.size)
-        if (!onlyThisWeek) {
-            rememberDeletedKeys(targets.map { courseKeyOf(it) })
+        val removed = mutableListOf<Course>()
+        val out = cur.courses.mapNotNull { c ->
+            if (c.id !in ids) return@mapNotNull c
+            val remaining = if (onlyThisWeek) c.withoutWeek(currentWeek) else null
+            // 删掉最后一周后没有剩余记录可标 edited，也要保存删除记录，避免刷新时重新出现。
+            if (remaining == null) removed.add(c)
+            remaining
+        }
+        if (removed.isNotEmpty()) {
+            rememberDeletedKeys(removed.map(::courseKeyOf))
             // 备忘录/学分随墓碑存档：之后选"恢复导入"时能原样带回来（备忘录是用户手写的，丢了找不回）
             val meta = deletedMeta()
-            targets.forEach { meta[courseKeyOf(it)] = (it.note ?: "") to (it.credit ?: "") }
+            removed.forEach { meta[courseKeyOf(it)] = (it.note ?: "") to (it.credit ?: "") }
             saveDeletedMeta(meta)
-            for (c in cur.courses) if (c.id !in ids) out.add(c)
-        } else {
-            for (c in cur.courses) {
-                if (c.id !in ids) { out.add(c); continue }
-                c.withoutWeek(currentWeek)?.let(out::add)
-            }
         }
         saveSchedule(cur.copy(courses = out))
     }

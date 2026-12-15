@@ -302,6 +302,95 @@ class MainScreenRobolectricTest {
         assertTrue("应有第一周周一", hasText("第一周周一"))
     }
 
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
+    fun narrowScreenCanPreviewCancelAndSaveStarryTheme() {
+        seed()
+        Repository.paletteId = 0
+        Repository.customHue = 175
+        Repository.themeMode = "light"
+        val refresh = mutableStateOf(0)
+        rule.setContent { ScheduleApp(refresh) }
+        fun chooseStarry() {
+            rule.onNodeWithTag("settingsButton").performClick()
+            rule.onNodeWithText("星空").performScrollTo().assertIsDisplayed().performClick()
+            rule.onNodeWithText("星空").assertIsSelected()
+            rule.onNodeWithText("深色").performScrollTo().assertIsDisplayed().performClick()
+            rule.onNodeWithText("深色").assertIsSelected()
+        }
+        chooseStarry()
+        rule.onNodeWithText("取消").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("色系").assertDoesNotExist()
+        assertEquals(0, Repository.paletteId)
+        assertEquals(175, Repository.customHue)
+        assertEquals("light", Repository.themeMode)
+
+        chooseStarry()
+        rule.onNodeWithText("保存").performClick()
+        rule.waitForIdle()
+        assertEquals(PALETTE_NAMES.indexOf("星空"), Repository.paletteId)
+        assertEquals(-1, Repository.customHue)
+        val colors = currentAppColors(ApplicationProvider.getApplicationContext())
+        assertTrue(colors.starry && colors.dark)
+        rule.onNodeWithTag("settingsButton").performClick()
+        rule.onNodeWithText("星空").assertIsSelected()
+        rule.onNodeWithText("自定义").performScrollTo().assertIsDisplayed().performClick()
+        rule.onNodeWithText("保存").performClick()
+        rule.waitForIdle()
+        assertFalse(currentAppColors(ApplicationProvider.getApplicationContext()).starry)
+    }
+
+    @Test
+    fun swipingHeaderNavigatesTheGridAndSwitchingViewsKeepsTheWeek() {
+        seed()
+        val refresh = mutableStateOf(0)
+        rule.setContent { ScheduleApp(refresh) }
+        rule.onNodeWithTag("dateStrip").performTouchInput { swipeLeft() }
+        rule.waitForIdle()
+        rule.onNodeWithText("第 8 周", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("10/19").assertIsDisplayed()
+        repeat(2) {
+            rule.onNodeWithContentDescription("切换课表/列表视图").performClick()
+            rule.waitForIdle()
+        }
+        rule.onNodeWithText("10/19").assertIsDisplayed()
+        Repository.weekOverride = 11
+        refresh.value++
+        rule.waitForIdle()
+        rule.onNodeWithText("11/9").assertIsDisplayed()
+        assertFalse(hasText("回到第 11 周（本周）"))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h540dp-mdpi")
+    fun bottomArrangementCanBeScrolledIntoViewWhenAdjacentWeeksAreShorter() {
+        seed()
+        val schedule = Repository.loadSchedule()
+        Repository.saveSchedule(schedule.copy(courses = schedule.courses.map {
+            if (it.day == 0) it.copy(weeks = listOf(7)) else it
+        }))
+        rule.setContent { ScheduleApp(mutableStateOf(0)) }
+        rule.onNodeWithTag("weekScroll").performTouchInput { swipeUp() }
+        rule.waitForIdle()
+        rule.onNodeWithText("专业实习").assertIsDisplayed().performClick()
+        rule.onNodeWithTag("detailDeleteButton").assertIsDisplayed()
+    }
+
+    @Test
+    fun allOtherWeekCoursesInOneGapAreVisible() {
+        seed()
+        Repository.showOtherWeekCourses = true
+        val schedule = Repository.loadSchedule()
+        Repository.saveSchedule(schedule.copy(courses = listOf(
+            Course("x", "周五实验", "陈", "", 5, 3, 4, listOf(1)),
+            Course("y", "周五数学", "王", "", 5, 1, 2, listOf(2))
+        )))
+        rule.setContent { ScheduleApp(mutableStateOf(0)) }
+        assertEquals(1, visibleTextCount("周五实验"))
+        assertEquals(1, visibleTextCount("周五数学"))
+    }
+
     /** 当前可见的课程格文本节点数（相邻 3 页离屏页 bounds 为 0 但文本仍在，必须过滤） */
     private fun visibleTextCount(name: String): Int =
         rule.onAllNodesWithText(name).fetchSemanticsNodes()

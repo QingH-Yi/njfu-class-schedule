@@ -57,12 +57,10 @@ fun weekLabel(weeks: List<Int>): String = formatWeeks(weeks, suffix = "周", emp
 fun weeksToText(weeks: List<Int>): String = formatWeeks(weeks)
 
 /** 周次文本里的数字/区间（预编译，解析器热点路径） */
-private val WEEK_RANGE_RE = Regex("(\\d+)\\s*[-~—–]\\s*(\\d+)|(\\d+)")
+private val WEEK_RANGE_RE = Regex("(\\d+)\\s*[-~～—–]\\s*(\\d+)|(\\d+)")
 
 /**
- * 周次文本解析（唯一入口，编辑弹窗与教务解析器共用）：
- * "1-16,18" / "3-8,10-13" / "单周" "双周" 修饰都支持；中文顿号"、"分隔与 "x-x单/x-x双"
- * 同样兼容；1..53 之外的数字丢弃。
+ * 提取教务文本中的周次，调用方指定是否筛选单双周。1..53 之外的数字丢弃。
  */
 fun parseWeekNumbers(text: String, oddOnly: Boolean = false, evenOnly: Boolean = false): List<Int> {
     val out = sortedSetOf<Int>()
@@ -72,7 +70,8 @@ fun parseWeekNumbers(text: String, oddOnly: Boolean = false, evenOnly: Boolean =
             var a = g[1].toIntOrNull() ?: continue
             var b = g[2].toIntOrNull() ?: continue
             if (a > b) { val t = a; a = b; b = t }
-            for (i in a..b) if (i in 1..53) out.add(i)
+            // 先截取有效范围，避免超长区间让解析或保存一直卡住。
+            for (i in maxOf(1, a)..minOf(53, b)) out.add(i)
         } else {
             g[3].toIntOrNull()?.let { if (it in 1..53) out.add(it) }
         }
@@ -81,6 +80,24 @@ fun parseWeekNumbers(text: String, oddOnly: Boolean = false, evenOnly: Boolean =
     if (oddOnly) list = list.filter { it % 2 == 1 }
     if (evenOnly) list = list.filter { it % 2 == 0 }
     return list
+}
+
+/** 手动编辑需要整段有效。只有留空才表示全学期，非法输入返回 null。 */
+internal fun parseEditedWeeks(text: String): List<Int>? {
+    if (text.isBlank()) return emptyList()
+    val weeks = sortedSetOf<Int>()
+    for (part in text.split(',', '，', '、', ';', '；')) {
+        val token = part.trim().removePrefix("第").trimStart().removeSuffix("周").trimEnd()
+        val odd = token.endsWith("单")
+        val even = token.endsWith("双")
+        val range = if (odd || even) token.dropLast(1).trimEnd() else token
+        val match = WEEK_RANGE_RE.matchEntire(range) ?: return null
+        if (match.groupValues.drop(1).any { it.isNotEmpty() && (it.toIntOrNull() ?: 0) !in 1..53 }) return null
+        val selected = parseWeekNumbers(range, odd, even)
+        if (selected.isEmpty()) return null
+        weeks.addAll(selected)
+    }
+    return weeks.toList()
 }
 
 /**

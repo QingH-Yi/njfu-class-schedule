@@ -127,7 +127,32 @@ class MainScreenRobolectricTest {
         seed()
         rule.setContent { ScheduleApp(mutableStateOf(0)) }
         rule.waitForIdle()
-        assertTrue("有教室的课，课程格应显示教室", hasText("教五楼-50320"))
+        assertTrue("有教室的课，楼名和房号应分行显示", hasText("教五楼") && hasText("50320"))
+    }
+
+    @Test
+    fun switchingToBaimaKeepsRoomShortInGridAndDetails() {
+        seed()
+        val schedule = Repository.loadSchedule()
+        val rawLocation = "白马校区四号楼白马校区4512"
+        val course = schedule.courses.first().copy(location = rawLocation)
+        Repository.saveSchedule(schedule.copy(courses = listOf(course)))
+        rule.setContent { ScheduleApp(mutableStateOf(0)) }
+
+        rule.onNodeWithContentDescription("切换校区").performClick()
+        rule.onNodeWithText("白马").performClick()
+        assertEquals("bm", Repository.loadSchedule().campus)
+        assertTrue(hasText("08:30"))
+        val building = rule.onAllNodesWithText("四号楼").fetchSemanticsNodes().first { it.boundsInRoot.height > 0f }
+        val room = rule.onAllNodesWithText("4512").fetchSemanticsNodes().first { it.boundsInRoot.height > 0f }
+        assertTrue("房号应显示在楼名下一行", room.boundsInRoot.top >= building.boundsInRoot.bottom)
+        assertEquals(building.boundsInRoot.left, room.boundsInRoot.left, 0.5f)
+
+        openDetail(course.name)
+        assertTrue(hasText("教室"))
+        assertTrue(hasText("四号楼4512"))
+        assertFalse(hasText(rawLocation))
+        assertEquals(rawLocation, Repository.loadSchedule().courses.single().location)
     }
 
     @Test
@@ -163,6 +188,8 @@ class MainScreenRobolectricTest {
         val nodes = rule.onAllNodesWithText("王老师", substring = true).fetchSemanticsNodes()
             .filter { it.boundsInRoot.width > 0f && it.boundsInRoot.height > 0f }
         assertTrue("长课名下老师仍应可见", nodes.isNotEmpty())
+        val room = rule.onAllNodesWithText("50320").fetchSemanticsNodes()
+        assertTrue("窄屏单节课仍应显示房号", room.any { it.boundsInRoot.width > 0f && it.boundsInRoot.height > 0f })
     }
 
     @Test

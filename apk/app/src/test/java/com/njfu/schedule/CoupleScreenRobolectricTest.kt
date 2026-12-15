@@ -62,7 +62,7 @@ class CoupleScreenRobolectricTest {
             courses = listOf(
                 Course(
                     id = "x", name = "线性代数", teacher = "李老师",
-                    location = "教五-202", day = 2, startPeriod = 3, endPeriod = 4,
+                    location = "白马校区四号楼白马校区50210", day = 2, startPeriod = 3, endPeriod = 4,
                     weeks = (1..16).toList()
                 ),
                 Course(
@@ -108,6 +108,8 @@ class CoupleScreenRobolectricTest {
         clickVisible("partner:p0")
         rule.waitForIdle()
         assertTrue("应打开 TA 的课程详情", hasText("小美 的课"))
+        assertTrue(hasText("四号楼50210"))
+        assertFalse(hasText("白马校区四号楼白马校区50210"))
         assertTrue(
             "详情应说明只读",
             hasText("这是 TA 的课表内容，只读；不会影响你自己的课表。")

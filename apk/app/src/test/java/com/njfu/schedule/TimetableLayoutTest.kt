@@ -6,6 +6,15 @@ import org.junit.Test
 
 class TimetableLayoutTest {
     @Test
+    fun gridSeparatesRoomNumbersAndOmitsCampusLabels() {
+        assertEquals("教五楼\n50109", shortCourseLocation("教五楼 50109", roomOnNextLine = true))
+        assertEquals("四号楼\n4512", shortCourseLocation("白马校区四号楼白马校区4512", roomOnNextLine = true))
+        assertEquals("四号楼\n4512", shortCourseLocation("白马校区四号楼 白马校区 4512", roomOnNextLine = true))
+        assertEquals("四号楼4512", shortCourseLocation("白马校区四号楼白马校区4512"))
+        assertEquals("在线教学", shortCourseLocation("新庄校区在线教学", roomOnNextLine = true))
+    }
+
+    @Test
     fun partialOverlapFollowsOnlyTheSharedPeriods() {
         val own = Course("own", "自己的课", "", "", 1, 1, 3, listOf(7))
         val partner = Course("partner", "对方的课", "", "", 1, 3, 4, listOf(7))

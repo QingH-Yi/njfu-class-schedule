@@ -35,6 +35,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.onClick
@@ -51,10 +52,16 @@ import kotlinx.coroutines.launch
 
 private val campusInLocation = Regex("""[（(]?(?:新庄|淮安|白马)(?:主)?校区[）)]?[：:、]?""")
 private val buildingRoomSpace = Regex("""(?<=楼)\s+(?=\d)""")
+private const val ROOM_NUMBER = """[A-Za-z]*-?\d[A-Za-z0-9-]*"""
+private val campusBeforeRoom = Regex("""(?<=楼)[\s–—-]*${campusInLocation.pattern}\s*(?=$ROOM_NUMBER$)""")
+private val roomSeparator = Regex("""(?:(?<=楼)[\s–—-]*|[ \t]+)(?=$ROOM_NUMBER$)""")
 private const val ARRANGEMENT_HEIGHT = 0.88f
 
-internal fun shortCourseLocation(location: String): String =
-    location.replace(campusInLocation, "").trim().replace(buildingRoomSpace, "")
+internal fun shortCourseLocation(location: String, roomOnNextLine: Boolean = false): String {
+    val shortLocation = location.replace(campusBeforeRoom, "").replace(campusInLocation, "").trim()
+    return if (roomOnNextLine) shortLocation.replaceFirst(roomSeparator, "\n")
+    else shortLocation.replace(buildingRoomSpace, "")
+}
 
 @Composable
 private fun CourseCellText(
@@ -66,19 +73,48 @@ private fun CourseCellText(
     showWeeks: Boolean = false,
     dense: Boolean = false
 ) {
-    val location = remember(course.location) { shortCourseLocation(course.location) }
-    Column(modifier.fillMaxWidth().padding(horizontal = 2.5.dp, vertical = 2.dp)) {
+    val separateRoom = !compact && !showWeeks
+    val stacked = separateRoom && span > 1
+    val wideCard = stacked && LocalConfiguration.current.screenWidthDp >= 385
+    val locationLines = remember(course.location, separateRoom) {
+        val location = shortCourseLocation(course.location, roomOnNextLine = separateRoom)
+        if (separateRoom) location.split('\n', limit = 2) else listOf(location)
+    }
+    val roomOnOwnLine = locationLines.size > 1
+    val sidePadding = if (wideCard) 4.dp else 2.5.dp
+    val verticalPadding = if (stacked) 4.dp else 2.dp
+    val titleSize = when {
+        dense -> 9.sp
+        wideCard -> 12.5.sp
+        stacked -> 11.sp
+        else -> 10.5.sp
+    }
+    val titleLineHeight = when {
+        dense -> 10.5.sp
+        wideCard -> 14.5.sp
+        stacked -> 13.sp
+        else -> 12.sp
+    }
+    val titleLines = when {
+        dense || (!stacked && roomOnOwnLine) -> 1
+        stacked -> 4
+        else -> 2
+    }
+    val detailSize = if (stacked) 10.sp else 8.5.sp
+    val detailLineHeight = if (stacked) 12.sp else 10.sp
+    Column(modifier.fillMaxWidth().padding(horizontal = sidePadding, vertical = verticalPadding)) {
         Text(
-            course.name, color = color, fontSize = if (dense) 9.sp else 10.5.sp,
-            lineHeight = if (dense) 10.5.sp else 12.sp, fontWeight = FontWeight.SemiBold,
+            course.name, color = color, fontSize = titleSize, lineHeight = titleLineHeight,
+            fontWeight = if (stacked) FontWeight.Bold else FontWeight.SemiBold,
             letterSpacing = 0.sp, textAlign = TextAlign.Start,
-            maxLines = if (dense) 1 else 2, overflow = TextOverflow.Ellipsis
+            maxLines = titleLines, overflow = TextOverflow.Ellipsis
         )
-        if (location.isNotEmpty()) {
+        for (locationLine in locationLines) {
+            if (locationLine.isBlank()) continue
             Text(
-                location, color = color, fontSize = 8.5.sp, lineHeight = 10.sp,
+                locationLine, color = color, fontSize = detailSize, lineHeight = detailLineHeight,
                 letterSpacing = 0.sp, textAlign = TextAlign.Start,
-                maxLines = if (!dense && (span > 1 || compact)) 2 else 1,
+                maxLines = if (!roomOnOwnLine && !dense && (span > 1 || compact)) 2 else 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -88,7 +124,8 @@ private fun CourseCellText(
             } else course.teacher
             if (details.isNotBlank()) {
                 Text(
-                    details, color = color, fontSize = 8.5.sp, lineHeight = 10.sp,
+                    details, color = color, fontSize = detailSize, lineHeight = detailLineHeight,
+                    letterSpacing = 0.sp,
                     textAlign = TextAlign.Start, maxLines = if (span > 1) 2 else 1, overflow = TextOverflow.Ellipsis
                 )
             }
@@ -514,7 +551,7 @@ private fun TimetableCourseBlock(
     onOwnTap: () -> Unit,
     onPartnerClick: (Course) -> Unit
 ) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(if (!compact && segment.span > 1) 10.dp else 8.dp)
     val scale = animateFloatAsState(
         targetValue = if (selected) 0.96f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),

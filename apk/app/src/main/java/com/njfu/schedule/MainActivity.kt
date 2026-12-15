@@ -867,7 +867,7 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                     // 规格：详情固定显示 节次/教室/老师/周次/学分；没数据显 "——"（不编造，学分可自己填）
                     if (c.day == 0) InfoRow(SheetGlyph.Clock, "安排", "整周（周一至周五）", th)
                     else PeriodRows(c, sameName, schedule.campus, th)
-                    InfoRow(SheetGlyph.Place, "教室", c.location.ifEmpty { "——" }, th)
+                    InfoRow(SheetGlyph.Place, "教室", shortCourseLocation(c.location).ifEmpty { "——" }, th)
                     InfoRow(SheetGlyph.Person, "老师", c.teacher.ifEmpty { "——" }, th)
                     InfoRow(SheetGlyph.Calendar, "周次", weekLabel(c.weeks), th)
                     InfoRow(SheetGlyph.School, "学分", c.credit.orEmpty().ifEmpty { "——" }, th)
@@ -1144,7 +1144,7 @@ fun PartnerCourseDialog(partner: PartnerSchedule, c: Course, th: AppColors, onDi
             Spacer(Modifier.height(10.dp))
             InfoRow(SheetGlyph.Book, "课程", c.name, th)
             InfoRow(SheetGlyph.Person, "老师", c.teacher, th)
-            InfoRow(SheetGlyph.Place, "教室", c.location, th)
+            InfoRow(SheetGlyph.Place, "教室", shortCourseLocation(c.location), th)
             InfoRow(SheetGlyph.Clock, "时间", timeText, th)
             InfoRow(SheetGlyph.Calendar, "周次", weekLabel(c.weeks), th)
             Spacer(Modifier.height(8.dp))
@@ -2082,7 +2082,7 @@ fun DeleteCourseDialog(
             )
             val sub = listOfNotNull(
                 if (course.day == 0) "整周安排" else "${dayName(course.day)} 第${course.startPeriod}-${course.endPeriod}节",
-                course.location.ifEmpty { null },
+                shortCourseLocation(course.location).ifEmpty { null },
                 course.teacher.ifEmpty { null },
                 course.credit?.takeIf { it.isNotEmpty() }?.let { "学分 $it" }
             ).joinToString(" · ")

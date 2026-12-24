@@ -99,7 +99,7 @@ internal fun parseEditedWeeks(text: String): List<Int>? {
  * 若真需要验证码，提交失败无害，用户手动接管。
  */
 fun autoLoginJs(user: String, pass: String): String =
-    "(function(){try{" +
+    "(function(){try{if(location.origin!=='https://uia.njfu.edu.cn'||!location.pathname.startsWith('/authserver/login'))return 'outside';" +
             "var u=document.querySelector('input[name=username],input#username,input[name=user],input[name=yh],input[name=zh]');" +
             "var pw=document.querySelector('input[type=password]');" +
             "if(!u||!pw)return 'nofield';" +

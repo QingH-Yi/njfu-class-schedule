@@ -11,7 +11,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Bundle
-import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -35,14 +34,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -82,7 +78,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -108,9 +103,6 @@ import java.util.Calendar
 
 val colorTickSignal = mutableIntStateOf(0)
 
-/** 投票后递增：让课程详情里的投票入口行重新拉摘要（投票完返回要看到最新数字） */
-val voteTick = mutableIntStateOf(0)
-
 class MainActivity : ComponentActivity() {
 
     private val refreshSignal = mutableStateOf(0)
@@ -134,7 +126,7 @@ class MainActivity : ComponentActivity() {
         val upgraded = Repository.appVersion != 0 && Repository.appVersion != verCode
         Repository.appVersion = verCode
 
-        setContent { ScheduleApp(refreshSignal) }
+        setContent { ScheduleApp(refreshSignal, startOnHome = true) }
         // 打开时自动更新课表（尽力而为，依赖已保存的登录会话）；
         // 覆盖安装后的第一次打开即使关了自动更新也强制抓一次，保证数据是干净的
         if (Repository.hasCredentials() && (Repository.autoUpdate || upgraded)) {
@@ -148,11 +140,17 @@ class MainActivity : ComponentActivity() {
      */
     private fun runBackgroundUpdate() {
         bgJob = lifecycleScope.launch {
+            val login = CampusSession.current(this@MainActivity) ?: return@launch
+            val saved = SchoolSession.forImport(this@MainActivity,login.user)
+            if (SchoolSession.preferWebImport(this@MainActivity, login.user, saved)) {
+                runBackgroundUpdateWebView(login.user)
+                return@launch
+            }
             val update = withContext(Dispatchers.IO) {
                 try {
                     val result = HttpGrabber.grab(
-                        Repository.user, Repository.pass, Repository.loadSchedule().term,
-                        Repository.httpCookies
+                        login.user, "", Repository.loadSchedule().term,
+                        saved
                     ) { status -> Log.d(TAG, "HTTP抓取: $status") }
                     val parsed = JwxtParser.parseHtml(result.tableHtml)?.takeIf { it.courses.isNotEmpty() }
                         ?: return@withContext null
@@ -168,11 +166,12 @@ class MainActivity : ComponentActivity() {
                     null
                 }
             }
+            if (CampusSession.current(this@MainActivity)?.user != login.user) return@launch
             if (update == null) {
-                runBackgroundUpdateWebView()
+                runBackgroundUpdateWebView(login.user)
             } else {
                 val (capture, cookies) = update
-                Repository.httpCookies = cookies
+                SchoolSession.afterImport(this@MainActivity,login.user,cookies)
                 Repository.replaceCourses(capture.rows.map { it.course }, capture.term, keepEdited = true)
                 refreshSignal.value++
             }
@@ -186,17 +185,19 @@ class MainActivity : ComponentActivity() {
 
     /**
      * 后台无界面 WebView 抓取更新（HTTP 失败时的兜底）：加载教务门户（含课表预览），
-     * 若会话有效则直接抓；会话过期则尝试用保存的账号自动登录后再抓。
+     * 只复用已验证会话；需要本人重新验证时停止后台刷新。
      * 成功才覆盖本地课表，失败保持原样。
      */
     @SuppressLint("SetJavaScriptEnabled")
-    private fun runBackgroundUpdateWebView() {
+    private fun runBackgroundUpdateWebView(owner: String) {
         try {
+            if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) return
             val wv = WebView(this)
+            val cookies = SchoolSession.attach(wv, owner)
             wv.settings.javaScriptEnabled = true
             wv.settings.domStorageEnabled = true
             wv.settings.userAgentString = DESKTOP_UA
-            val grab = BgGrab()
+            val grab = BgGrab(owner)
             bgGrab = grab
             wv.addJavascriptInterface(grab, "AndroidGrab")
             bgWebView = wv
@@ -209,13 +210,10 @@ class MainActivity : ComponentActivity() {
             wv.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (bgWebView !== wv) return
-                    val cookies = CookieManager.getInstance()
                     lifecycleScope.launch(Dispatchers.IO) { cookies.flush() }
-                    // 登录页的验证码框/节流检查是异步的，分批多试几次自动登录；
-                    // 统一认证手机版模板会常驻渲染验证码输入框（未必真的要求填写），
-                    // 所以不因它存在而跳过——若真需要验证码，提交失败无害，用户手动接管。
-                    for (d in longArrayOf(300, 3000, 8000)) {
-                        wv.postDelayed({ if (bgWebView === wv) autoLoginOnce(wv) }, d)
+                    if (url?.let { Uri.parse(it).host.equals("uia.njfu.edu.cn", ignoreCase = true) } == true) {
+                        destroyBgWebView()
+                        return
                     }
                     // 登录跳转+课表渲染耗时不确定，分批多试几次抓取。
                     // 会话有效时页面 1~2s 内就渲染完，首抓提前到 1.8s（原来白等 4s）；
@@ -240,23 +238,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 在当前页面尝试一次自动登录：只在登录输入框为空时填写（见 autoLoginJs）。
-     *  提交成功后回到门户入口（GRAB_JS 会遍历 iframe 抓到课表/课表预览）。 */
-    private fun autoLoginOnce(wv: WebView) {
-        val u = Repository.user
-        val p = Repository.pass
-        if (u.isEmpty() || p.isEmpty()) return
-        wv.evaluateJavascript(autoLoginJs(u, p)) { r ->
-            if (r.contains("submitted")) {
-                wv.postDelayed({
-                    try {
-                        wv.loadUrl(Repository.jwUrl.ifEmpty { "https://jwxt.njfu.edu.cn/jsxsd/framework/xsMainV.jsp" })
-                    } catch (_: Exception) {}
-                }, 1500)
-            }
-        }
-    }
-
     private fun destroyBgWebView() {
         bgGrab = null
         val wv = bgWebView ?: return
@@ -278,7 +259,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    inner class BgGrab {
+    inner class BgGrab(private val owner: String) {
         private val tableRounds = RoundCollector<ParseResult>()
         private val creditRounds = RoundCollector<String>()
         @Volatile private var pending: ParseResult? = null
@@ -293,7 +274,7 @@ class MainActivity : ComponentActivity() {
             val r = unionRoundResults(tableRounds.all)
             pending = r
             runOnUiThread {
-                if (bgGrab !== this) return@runOnUiThread
+                if (bgGrab !== this || CampusSession.current(this@MainActivity)?.user != owner) return@runOnUiThread
                 bgWebView?.evaluateJavascript(loadKbJs(r.term.ifEmpty { Repository.loadSchedule().term }), null)
             }
         }
@@ -304,7 +285,7 @@ class MainActivity : ComponentActivity() {
             val result = pending ?: return
             if (!creditRounds.offer(html)) return
             runOnUiThread {
-                if (bgGrab !== this) return@runOnUiThread
+                if (bgGrab !== this || CampusSession.current(this@MainActivity)?.user != owner) return@runOnUiThread
                 destroyBgWebView()
                 bgJob = lifecycleScope.launch {
                     val capture = withContext(Dispatchers.IO) {
@@ -313,7 +294,7 @@ class MainActivity : ComponentActivity() {
                         logCapture(capture, archive)
                         capture
                     }
-                    if (!capture.needsReview) {
+                    if (!capture.needsReview && CampusSession.current(this@MainActivity)?.user == owner) {
                         Repository.replaceCourses(capture.rows.map { it.course }, capture.term, keepEdited = true)
                         refreshSignal.value++
                     }
@@ -427,11 +408,42 @@ else
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ScheduleApp(refreshState: MutableState<Int>) {
+fun ScheduleApp(refreshState: MutableState<Int>, startOnHome: Boolean = false) {
     val context = LocalContext.current
     var schedule by remember { mutableStateOf(Repository.loadSchedule()) }
     // 课程颜色版本号：调色盘选色时递增，触发网格重绘（SharedPreferences 变化不触发 Compose）
     var showSettings by remember { mutableStateOf(false) }
+    var gradeKind by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("grades") }
+    var loginRevision by remember { mutableIntStateOf(0) }
+    var campusEntry by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var askImportLogin by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var importAfterLogin by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var section by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(if (startOnHome) CampusSection.Home else CampusSection.Timetable)
+    }
+    val sessionOwner = remember(loginRevision, refreshState.value) {
+        CampusSession.current(context)?.user.orEmpty()
+    }
+    val onSessionChanged: () -> Unit = {
+        // Stop any refresh that still belongs to the previous session.
+        (context as? MainActivity)?.stopBackgroundUpdate()
+        loginRevision++
+    }
+    val overviewKey = "overview:$sessionOwner:" + schedule.term
+    var overview by remember(overviewKey) {
+        mutableStateOf(if (sessionOwner.isEmpty()) "" else CampusVault.load(context, overviewKey).orEmpty())
+    }
+    val saveOverview: (String, String) -> Unit = { owner, value ->
+        if (owner.isNotBlank()) {
+            CampusVault.save(context, "overview:$owner:" + schedule.term, value.takeIf { it.isNotBlank() })
+            if (owner == sessionOwner) overview = value
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = section != CampusSection.Home && campusEntry == null) {
+        section = CampusSection.Home
+    }
+    val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val actionWidth = ((screenWidth - 124) / 5).coerceIn(35, 48).dp
     var gridView by remember { mutableStateOf(true) }
     var detail by remember { mutableStateOf<CourseSelection?>(null) }
     var editTarget by remember { mutableStateOf<CourseSelection?>(null) }
@@ -443,8 +455,6 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
     var coupleOn by remember { mutableStateOf(Repository.coupleView) }
     var showCouple by remember { mutableStateOf(false) }
     var partnerDetail by remember { mutableStateOf<Course?>(null) }
-    // 课程投票：从详情弹窗进入，独立弹窗（推荐 / 不推荐）
-    var reviewTarget by remember { mutableStateOf<Course?>(null) }
     val coupleActive = coupleOn && couplePartner != null
 
     // 后台自动更新完成后刷新界面
@@ -454,10 +464,14 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) schedule = Repository.loadSchedule()
+        loginRevision++
     }
-    val openImport = {
+    val launchImport = {
         (context as? MainActivity)?.stopBackgroundUpdate()
         launcher.launch(Intent(context, ImportActivity::class.java))
+    }
+    val openImport: () -> Unit = {
+        if (CampusSession.current(context) == null) askImportLogin = true else launchImport()
     }
 
     val (today, nowPeriod) = rememberCampusTime(schedule.campus)
@@ -499,6 +513,9 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
         }
     }
 
+    val power = rememberDormPower(context, sessionOwner, loginRevision)
+    val study = remember(context, sessionOwner) { StudyStore(context.applicationContext, sessionOwner) }
+    CompositionLocalProvider(LocalPower provides power, LocalStudy provides study) {
     MaterialTheme(colorScheme = th.materialScheme()) {
     // 用户图片优先。图片失效时仍能看到所选主题的背景。
     val bgUri = remember(refreshState.value) { Repository.backgroundImageUri }
@@ -508,8 +525,15 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
     // 改为就地更新 schedule（下方各 remember 都以 refreshState 为 key 重新读取设置）。
     Scaffold(
         containerColor = th.bg,
+        bottomBar = {
+            if (section != CampusSection.Assistant || WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) == 0)
+                CampusNavigation(th, section) {
+                    if (it == CampusSection.Grades) gradeKind = "grades"
+                    section = it
+                }
+        },
         topBar = {
-            TopAppBar(
+            if (section == CampusSection.Timetable) TopAppBar(
                 title = {
                     var expanded by remember { mutableStateOf(false) }
                     Box {
@@ -520,7 +544,7 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (th.scene != ThemeScene.Plain &&
-                                androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 360) {
+                                screenWidth >= 404) {
                                 ThemeMark(th, Modifier.size(if (th.deer) 36.dp else 32.dp))
                                 Spacer(Modifier.width(8.dp))
                             }
@@ -552,13 +576,16 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { gridView = !gridView }) {
+                    IconButton(onClick = { section = CampusSection.Assistant }, modifier = Modifier.width(actionWidth)) {
+                        Icon(painterResource(R.drawable.ic_campus), "南林助手", tint = th.accent)
+                    }
+                    IconButton(onClick = { gridView = !gridView }, modifier = Modifier.width(actionWidth)) {
                         Icon(
                             painterResource(if (gridView) R.drawable.ic_schedule_list else R.drawable.ic_schedule_grid),
                             contentDescription = "切换课表/列表视图"
                         )
                     }
-                    IconButton(onClick = openImport) { Icon(Icons.Default.Refresh, "更新课表") }
+                    IconButton(onClick = openImport, modifier = Modifier.width(actionWidth)) { Icon(Icons.Default.Refresh, "更新课表") }
                     // 情侣课表：未绑定时打开绑定弹窗；已绑定则一键开关 TA 的课程叠加
                     IconButton(
                         onClick = {
@@ -569,7 +596,7 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                                 Repository.coupleView = coupleOn
                             }
                         },
-                        modifier = Modifier.testTag("coupleButton").semantics {
+                        modifier = Modifier.width(actionWidth).testTag("coupleButton").semantics {
                             stateDescription = when {
                                 couplePartner == null -> "未绑定"
                                 coupleActive -> "已开启"
@@ -592,7 +619,7 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                             )
                         }
                     }
-                    IconButton(onClick = { showSettings = true }, modifier = Modifier.testTag("settingsButton")) {
+                    IconButton(onClick = { showSettings = true }, modifier = Modifier.width(actionWidth).testTag("settingsButton")) {
                         Icon(Icons.Default.Settings, "设置")
                     }
                 },
@@ -612,7 +639,39 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
         if (bgUri.isNotEmpty()) {
             AppBackgroundImage(uri = bgUri, dim = bgDim, tint = th.bg)
         }
-        Column(Modifier.padding(pad).fillMaxSize()) {
+        if (section == CampusSection.Assistant) {
+            Box(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding()) {
+                CampusScreen(th, schedule, today, currentWeek, onOverview = saveOverview,
+                    onSessionChanged = onSessionChanged) { section = CampusSection.Home }
+            }
+        } else if (section == CampusSection.Grades) {
+            AcademicScreen(th, today, gradeKind, loginRevision, Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize(),
+                onKind = { gradeKind = it }, onAccount = { campusEntry = "account" },
+                onSummary = { report ->
+                    overview = report.mergeOverview(overview, gradeKind)
+                    CampusVault.save(context,overviewKey,overview)
+                })
+        } else if (section != CampusSection.Timetable) {
+            CampusDashboard(section, th, schedule, today, currentWeek, overview,
+                Modifier.padding(pad).fillMaxSize(), onOpen = { destination ->
+                    when (destination) {
+                        "settings" -> showSettings = true
+                        "refresh" -> openImport()
+                        "me" -> section = CampusSection.Me
+                        "chat" -> section = CampusSection.Assistant
+                        "grades","level","exams","selection" -> {
+                            gradeKind = destination
+                            section = CampusSection.Grades
+                        }
+                        "overview" -> {
+                            power.onHome(force = true)
+                            campusEntry = destination
+                        }
+                        "timetable" -> section = CampusSection.Timetable
+                        else -> campusEntry = destination
+                    }
+                })
+        } else Column(Modifier.padding(pad).fillMaxSize()) {
             updateInfo?.let { (v, url, _) ->
                 Text(
                     "⬇️ 发现新版本 v$v，点此查看更新公告",
@@ -770,7 +829,7 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
 
     if (showSettings) {
         SettingsDialog(schedule, onDone = { showSettings = false },
-            onSaved = { refreshState.value++ },
+            onSaved = { loginRevision++; refreshState.value++ },
             onShowTutorial = { showTutorial = true },
             partner = couplePartner,
             coupleOn = coupleActive,
@@ -798,14 +857,6 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
     val pdPartner = couplePartner
     if (pdCourse != null && pdPartner != null) {
         PartnerCourseDialog(pdPartner, pdCourse, th) { partnerDetail = null }
-    }
-
-    // 课程投票：按 (课名, 老师) 聚合，投票后立刻可见
-    reviewTarget?.let { rc ->
-        ReviewsDialog(course = rc.name, teacher = rc.teacher, th = th) {
-            reviewTarget = null
-            voteTick.intValue++   // 关闭时触发入口行重新拉摘要
-        }
     }
 
     detail?.let { selection ->
@@ -871,11 +922,6 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
                     InfoRow(SheetGlyph.Person, "老师", c.teacher.ifEmpty { "——" }, th)
                     InfoRow(SheetGlyph.Calendar, "周次", weekLabel(c.weeks), th)
                     InfoRow(SheetGlyph.School, "学分", c.credit.orEmpty().ifEmpty { "——" }, th)
-                    // 课程投票入口：唯一会上网的功能，只在服务端配好时显示
-                    if (ReviewApi.enabled) {
-                        Spacer(Modifier.height(8.dp))
-                        ReviewEntryRow(c, th) { reviewTarget = c }
-                    }
                     Spacer(Modifier.height(10.dp))
                     HorizontalDivider(color = th.divider, thickness = 1.dp)
                     Spacer(Modifier.height(10.dp))
@@ -1014,6 +1060,32 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
         )
     }
 
+    if (askImportLogin) {
+        AlertDialog(onDismissRequest = { askImportLogin = false }, title = { Text("导入课表") },
+            text = { Text("建议先登录校园账号：课表、成绩和支持统一认证的校园服务可复用这次登录。学校要求的验证仍需本人完成。也可以仅在教务网页手动导入。") },
+            confirmButton = { TextButton({
+                askImportLogin = false
+                importAfterLogin = true
+                campusEntry = "account"
+            }) { Text("登录并导入") } },
+            dismissButton = { TextButton({
+                askImportLogin = false
+                launchImport()
+            }) { Text("仅手动导入") } })
+    }
+    campusEntry?.let { start ->
+        val portal = StudyPortal.entries.find { it.key == start }
+        if (portal != null) StudyPage(portal, th) { campusEntry = null }
+        else CampusScreen(th, schedule, today, currentWeek, start, onOverview = saveOverview,
+            onSessionChanged = onSessionChanged) {
+            campusEntry = null
+            if (importAfterLogin) {
+                importAfterLogin = false
+                if (start == "account" && CampusSession.current(context) != null) launchImport()
+            }
+        }
+    }
+
     // 放在最后组合：弹窗窗口按加入顺序叠放，教程才能盖住设置弹窗
     if (showTutorial) {
         TutorialDialog(th = th, onDone = { showTutorial = false })
@@ -1032,6 +1104,7 @@ fun ScheduleApp(refreshState: MutableState<Int>) {
         }
     }
     }   // MaterialTheme
+    }
 }
 
 /**
@@ -1103,7 +1176,7 @@ fun AppBackgroundImage(uri: String, dim: Int, tint: Color) {
                 val source = Uri.parse(uri)
                 val metrics = context.resources.displayMetrics
                 val limit = maxOf(metrics.widthPixels, metrics.heightPixels, 1024)
-                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true; inSampleSize = 1 }
                 resolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it, null, options) }
                 options.inJustDecodeBounds = false
                 while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > limit * 1.5f) {
@@ -1157,222 +1230,6 @@ fun PartnerCourseDialog(partner: PartnerSchedule, c: Course, th: AppColors, onDi
                 Button(onClick = close) { Text("关闭") }
             }
         }
-    }
-}
-
-/**
- * 课程详情里的投票入口行：显示「67% 推荐 · 12 人」摘要，点开进投票弹窗。
- * 摘要异步拉，失败时只显示「看看别人推不推荐」不报错（没网也能进弹窗）。
- */
-@Composable
-private fun ReviewEntryRow(c: Course, th: AppColors, onClick: () -> Unit) {
-    var tally by remember(c.name, c.teacher) { mutableStateOf<ReviewApi.Tally?>(null) }
-    // voteTick 变化时重新拉：在弹窗里投完票回来，入口行摘要要跟着更新
-    // （原来只依赖课名/老师，投票后 key 没变 → 不会刷新，摘要还停在"还没人投"）
-    LaunchedEffect(c.name, c.teacher, voteTick.intValue) {
-        val r = withContext(Dispatchers.IO) { ReviewApi.tally(c.name, c.teacher) }
-        if (r is ReviewApi.Result.Ok) tally = r.value
-    }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(th.accent.copy(alpha = if (th.dark) 0.18f else 0.10f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-            .testTag("reviewEntry"),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text("👍", fontSize = 15.sp)
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Text("推荐这门课吗", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = th.textPrimary)
-            val t = tally
-            Text(
-                when {
-                    t == null -> "看看别人推不推荐"
-                    t.total == 0 -> "还没人投，来投第一票"
-                    else -> "${ReviewApi.rateLabel(t)} · ${t.total} 人" +
-                        (if (t.mine != null) " · 已投" else "")
-                },
-                fontSize = 11.sp, color = th.textSecondary
-            )
-        }
-        Text("匿名 · 云端", fontSize = 9.5.sp, color = th.textSecondary.copy(alpha = 0.8f))
-        Spacer(Modifier.width(4.dp))
-        SettingsChevron(th)
-    }
-}
-
-/**
- * 课程投票弹窗：推荐率 + 两个带计数的按钮。点按钮直接投票，再点可改票。
- * 这是全 App 唯一联网的功能，顶部明示「匿名 · 云端」。没有文字，不存在审核问题。
- */
-@Composable
-fun ReviewsDialog(course: String, teacher: String, th: AppColors, onDismiss: () -> Unit) {
-    var tally by remember { mutableStateOf<ReviewApi.Tally?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    var voting by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-
-    fun reload() {
-        loading = tally == null
-        loadError = null
-        scope.launch {
-            when (val r = withContext(Dispatchers.IO) { ReviewApi.tally(course, teacher) }) {
-                is ReviewApi.Result.Ok -> { tally = r.value; loading = false }
-                is ReviewApi.Result.Fail -> { loadError = r.error; loading = false }
-            }
-        }
-    }
-
-    fun cast(recommend: Boolean) {
-        if (voting) return
-        voting = true
-        scope.launch {
-            val r = withContext(Dispatchers.IO) { ReviewApi.vote(course, teacher, recommend) }
-            voting = false
-            when (r) {
-                is ReviewApi.Result.Ok -> {
-                    tally = r.value
-                    loadError = null
-                    Toast.makeText(
-                        context, if (recommend) "已投推荐" else "已投不推荐", Toast.LENGTH_SHORT
-                    ).show()
-                }
-                is ReviewApi.Result.Fail ->
-                    Toast.makeText(context, r.error, Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    LaunchedEffect(course, teacher) { reload() }
-
-    MacDialog(color = th.surface, onDismissRequest = onDismiss) { close ->
-        Column(Modifier.fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                DialogHeader(th, "推荐这门课吗", SheetGlyph.Approve)
-                Spacer(Modifier.weight(1f))
-                Text("匿名 · 云端", fontSize = 10.sp, color = th.textSecondary)
-            }
-            Text(
-                "$course" + if (teacher.isNotBlank()) " · $teacher" else "",
-                fontSize = 12.sp, color = th.textSecondary, maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-            Spacer(Modifier.height(20.dp))
-
-            // 推荐率大字
-            val t = tally
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    when {
-                        loading -> Text("加载中…", fontSize = 14.sp, color = th.textSecondary)
-                        t == null || t.total == 0 -> {
-                            Text("—", fontSize = 40.sp, fontWeight = FontWeight.Bold, color = th.textSecondary)
-                            Text("还没人投", fontSize = 12.sp, color = th.textSecondary)
-                        }
-                        else -> {
-                            Text(
-                                "${ReviewApi.percent(t.rate ?: 0.0)}%",
-                                fontSize = 44.sp, fontWeight = FontWeight.Bold, color = th.accent
-                            )
-                            Text(
-                                "${t.recommend} 人推荐 · ${t.notRecommend} 人不推荐",
-                                fontSize = 12.sp, color = th.textSecondary
-                            )
-                        }
-                    }
-                }
-            }
-            loadError?.let {
-                Text(
-                    "加载失败：$it", fontSize = 11.sp, color = dangerRed(th),
-                    modifier = Modifier
-                        .padding(top = 6.dp)
-                        .clickable { reload() }
-                        .testTag("voteRetry")
-                )
-            }
-            Spacer(Modifier.height(20.dp))
-
-            // 两个投票按钮：带计数，自己投的那个高亮
-            val mine = t?.mine
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                VoteButton(
-                    label = "推荐", count = t?.recommend ?: 0,
-                    selected = mine == true, enabled = !voting && t != null,
-                    color = Color(0xFF2E8B57), th = th, tag = "voteRec",
-                    modifier = Modifier.weight(1f)
-                ) { cast(true) }
-                VoteButton(
-                    label = "不推荐", count = t?.notRecommend ?: 0,
-                    selected = mine == false, enabled = !voting && t != null,
-                    color = Color(0xFFD2691E), th = th, tag = "voteNotRec",
-                    modifier = Modifier.weight(1f)
-                ) { cast(false) }
-            }
-            if (mine != null) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "你已投「${if (mine) "推荐" else "不推荐"}」，点另一个可以改",
-                    fontSize = 11.sp, color = th.textSecondary,
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                )
-            }
-
-            Spacer(Modifier.height(20.dp))
-            Text(
-                "投票匿名，只记录推荐/不推荐，不含学号。每人每门课一票。",
-                fontSize = 10.sp, lineHeight = 14.sp, color = th.textSecondary
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = close) { Text("关闭", color = th.textSecondary) }
-            }
-        }
-    }
-}
-
-/** 投票按钮：emoji + 文字 + 计数；选中实底，未选中描边 */
-@Composable
-private fun VoteButton(
-    label: String,
-    count: Int,
-    selected: Boolean,
-    enabled: Boolean,
-    color: Color,
-    th: AppColors,
-    tag: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val emoji = if (label == "推荐") "👍" else "👎"
-    Column(
-        modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) color else color.copy(alpha = 0.08f))
-            .border(2.dp, if (selected) color else color.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 16.dp)
-            .testTag(tag),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(emoji, fontSize = 28.sp)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            label, fontSize = 15.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) Color.White else th.textPrimary
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            "$count 人", fontSize = 12.sp,
-            color = if (selected) Color.White.copy(alpha = 0.85f) else th.textSecondary
-        )
     }
 }
 
@@ -2685,6 +2542,11 @@ fun SettingsDialog(
                         return@Button
                     }
                     Repository.setCaptureServer(normalizedArchive.orEmpty(), if (normalizedArchive.isNullOrEmpty()) "" else token)
+                    if (user != Repository.user || pass.isNotEmpty() || savePass != Repository.savedPass) {
+                        CampusSession.resetSettings(context)
+                        Repository.httpCookies = ""
+                        if (user != Repository.user) Repository.pass = ""
+                    }
                     Repository.user = user
                     if (pass.isNotEmpty()) {
                         Repository.pass = pass
@@ -2843,7 +2705,8 @@ fun TutorialDialog(th: AppColors, onDone: () -> Unit) {
                     "👆👆 双击课程格" to "打开详情：查看完整信息、写备忘录（格子右上角会显示 📝）、填学分；同一门课一周上多次时会一并列出。",
                     "➕ 双击空白格" to "在对应节次添加课程。空课表可直接点「手动添加课程」。",
                     "↔️ 左右滑动" to "翻周时日期条同步移动。编辑或删除时，可选择只改正在查看的那一周。",
-                    "🔝 顶栏按钮" to "点左上角切换校区。右侧依次为课表或列表、更新课表、情侣课表和设置。",
+                    "🔝 顶栏按钮" to "点左上角切换校区。右侧依次为南林助手、课表或列表、更新课表、情侣课表和设置。",
+                    "🏫 南林助手" to "点顶栏的星光对话框，可查电费记录、找空教室或看校园地图。底栏「首页」可看下一节课、管理待办和编辑快捷服务。",
                     "💞 情侣课表" to "点顶栏爱心：把自己的课表变成「情侣码」发给 TA，再导入 TA 的情侣码，两张课表就叠在一起。粉色卡片是 TA 的课（点开只读，不会误改）；与自己的课同时段时上下显示。再点一下爱心可随时收起。",
                     "🎨 设置" to "在「色系」中预览鹿鸣、星空等 ${PALETTE_NAMES.size} 套主题或自定义色相。可切换深浅色、设置一周起点和学期第一周日期。",
                     "🔄 自动更新" to "在设置里保存账号密码后，打开 App 会自动同步教务最新课表；同步失败不影响已保存的课表。自动更新会保留手动添加、修改和删除的课程记录。",

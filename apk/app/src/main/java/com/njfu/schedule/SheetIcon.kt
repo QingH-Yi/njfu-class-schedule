@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -57,7 +56,6 @@ enum class SheetGlyph(
     Edit(Icons.Default.Create),
     Add(Icons.Default.Add),
     Delete(Icons.Default.Delete),
-    Approve(Icons.Default.ThumbUp),
     ExpandMore(Icons.Default.KeyboardArrowDown),
     ExpandLess(Icons.Default.KeyboardArrowUp),
     Arrow(Icons.AutoMirrored.Filled.ArrowForward)

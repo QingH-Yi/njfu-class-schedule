@@ -1,0 +1,75 @@
+"""Offline transport for the opt-in emulator test. Only in the instrumentation APK."""
+import http.cookiejar, socket, json
+from contextlib import ExitStack
+from unittest.mock import patch
+from urllib.parse import urlsplit,parse_qs
+from njfu_mcp.auth import UiaAuthManager, _restore_jar_cookies
+from njfu_mcp.http_client import HttpResponse
+
+scope = ExitStack()
+events = []
+failure = ""
+term = "2026-2027-1"
+def offline(*args,**kwargs):
+    raise AssertionError("Unexpected network access")
+def password(self, user, pwd, digest, jar, service):
+    assert user.startswith("qa-flow-") and pwd=="fixture-only"
+    events.append("password")
+    html = '<input name="execution" value="fixture"><input name="smsCode">'
+    return http.cookiejar.MozillaCookieJar(),None,"https://uia.njfu.edu.cn/authserver/login",HttpResponse(200,"",{},html.encode())
+def auth(jar, req, **kwargs):
+    url = req if isinstance(req,str) else req.full_url
+    path = urlsplit(url).path
+    if path.endswith("sendSms_double"):
+        events.append("sms")
+        return HttpResponse(200,url,{},b'{"success":true}')
+    if path=="/authserver/login":
+        if not isinstance(req,str):
+            assert parse_qs(req.data.decode())["smsCode"] == ["123456"]
+            events.append("verify")
+            _restore_jar_cookies([dict(name="TGC",value="synthetic",domain="uia.njfu.edu.cn",path="/authserver")],jar)
+        else:
+            events.append("renew" if "xsksap_query" in events or "xsksap_ksmc" in events else "sso")
+        return HttpResponse(302,url,{"location":"http://jwxt.njfu.edu.cn/?ticket=synthetic"},b"")
+    assert urlsplit(url).hostname=="jwxt.njfu.edu.cn"
+    if "ticket=" in url:
+        _restore_jar_cookies([dict(name="bzb_jsxsd",value="fixture",domain="jwxt.njfu.edu.cn",path="/jsxsd")],jar)
+    return HttpResponse(404 if "ticket=" in url else 200,url,{},b"")
+
+def school(jar,req,**kwargs):
+    url = urlsplit(req.full_url)
+    assert url.hostname=="jwxt.njfu.edu.cn"
+    assert any(c.name=="bzb_jsxsd" and c.value=="fixture" for c in jar)
+    name=url.path.rsplit("/",1)[1]
+    events.append(name)
+    fields = parse_qs((req.data or b"").decode() or url.query)
+    def reply(body, status=200):
+        return HttpResponse(status,req.full_url,{},body.encode())
+    select = "<select name=xnxqid><option selected value="+term+">秋</option></select>"
+    if name=="xsksap_ksmc":
+        if failure=="E1": return reply("expired",401)
+        return reply('[{"kw0401id":"b","ksmc":"期末"}]')
+    if name=="xsksap_list":
+        return reply("<table><tr><th>课程名称</th><th>考试时间</th><th>考场</th></tr>"
+                     "<tr><td>模拟考试甲</td><td>2027-01-08 14:00~16:00</td><td>测试楼301</td></tr></table>")
+    if name in ("xsxkjgcx","xsksap_query"): return reply("No entry",404)
+    if name=="loadXsxkjgList":
+        if failure=="S2": return reply("<div>unreadable-fixture</div>")
+        if "pageNum" not in fields:
+            return reply("<table data-url='loadXsxkjgList?type=list'></table>")
+        label = "春" if fields["xnxqid"][0].endswith("-2") else "秋"
+        page=int(fields["pageNum"][0])
+        return reply(json.dumps({"code":0,"count":2,"data":[{"kc_mc":label+"季测试课程"+str(page),"xf":"2.0",
+            "xkzt":"待审核" if page==2 else "已选","xm":"private-fixture"}]}))
+    if name=="cjcx_list":
+        return reply("<table id=dataList><tr><th>课程名称</th><th>学分</th><th>成绩</th><th>绩点</th></tr>"
+                     "<tr><td>模拟成绩甲</td><td>2</td><td>88</td><td>3.5</td></tr></table>")
+    if name=="djkscj_list":
+        return reply("<table id=dataList><tr><th>考试项目</th><th>分数</th></tr><tr><td>模拟等级考试</td><td>500</td></tr></table>")
+    raise AssertionError("Unexpected route")
+for func in ("connect","connect_ex"):
+    scope.enter_context(patch.object(socket.socket,func,offline))
+scope.enter_context(patch.object(UiaAuthManager,"_submit_password_step",password))
+for module,handler in (("njfu_mcp.auth",auth),("njfu_mcp.adapters.base",school)):
+    scope.enter_context(patch(module+".build_opener",lambda jar,**kwargs:jar))
+    scope.enter_context(patch(module+".fetch_url",handler))

@@ -8,7 +8,6 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup
-import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -167,13 +166,16 @@ class ImportActivity : ComponentActivity() {
     }
 
     private suspend fun tryAutomaticImport(): Boolean {
-        if (!Repository.hasCredentials() || Repository.editedCourses().isNotEmpty() ||
+        val login = CampusSession.current(this) ?: return false
+        val savedCookies = SchoolSession.forImport(this,login.user)
+        if (SchoolSession.preferWebImport(this, login.user, savedCookies)) return false
+        if (Repository.editedCourses().isNotEmpty() ||
             Repository.deletedKeys().isNotEmpty()) return false
 
         val update = withContext(Dispatchers.IO) {
             try {
                 val response = HttpGrabber.grab(
-                    Repository.user, Repository.pass, Repository.loadSchedule().term, Repository.httpCookies
+                    login.user, "", Repository.loadSchedule().term, savedCookies
                 ) { message -> runOnUiThread { if (!isFinishing && !isDestroyed) status.text = message } }
                 val parsed = JwxtParser.parseHtml(response.tableHtml)?.takeIf { it.courses.isNotEmpty() }
                     ?: return@withContext null
@@ -189,7 +191,8 @@ class ImportActivity : ComponentActivity() {
         } ?: return false
 
         val (capture, archive, cookies) = update
-        Repository.httpCookies = cookies
+        if (CampusSession.current(this)?.user != login.user) return false
+        SchoolSession.afterImport(this,login.user,cookies)
         saveCourses(capture, keepEdited = false)
         finishImport(capture, archive)
         return true
@@ -197,7 +200,15 @@ class ImportActivity : ComponentActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun openBrowser(previousState: Bundle?) {
-        val page = WebView(this).apply {
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+            setGrabEnabled(false)
+            status.text = "当前 WebView 不支持账号隔离。请更新 Android System WebView 或 Chrome 后重试，原课表不会改变。"
+            return
+        }
+        val owner = CampusSession.current(this)?.user.orEmpty()
+        val page = WebView(this)
+        val cookies = SchoolSession.attach(page, owner)
+        page.apply {
             setBackgroundColor(th.bg.toArgb())
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -223,15 +234,11 @@ class ImportActivity : ComponentActivity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (browser !== view || isFinishing || failed || importJob?.isActive == true) return
-                setGrabEnabled(true)
-                val cookies = CookieManager.getInstance()
                 lifecycleScope.launch(Dispatchers.IO) { cookies.flush() }
-                status.text = "登录后打开「学期理论课表」，再点「抓取课表」。"
-                if (Repository.hasCredentials()) {
-                    for (delayMillis in longArrayOf(300, 3000, 8000)) {
-                        page.postDelayed({ if (page.url == url) tryAutoLogin(page) }, delayMillis)
-                    }
-                }
+                val onLoginPage = url?.let { android.net.Uri.parse(it).host.equals("uia.njfu.edu.cn", ignoreCase = true) } == true
+                setGrabEnabled(!onLoginPage)
+                status.text = if (onLoginPage) "请本人在学校页面完成登录或验证码。已有课表保持不变。"
+                    else "打开「学期理论课表」，再点「抓取课表」。"
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -244,6 +251,7 @@ class ImportActivity : ComponentActivity() {
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
                 popup?.destroy()
                 popup = WebView(view.context).apply {
+                    SchoolSession.attach(this, owner)
                     settings.userAgentString = MainActivity.DESKTOP_UA
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -265,17 +273,6 @@ class ImportActivity : ComponentActivity() {
         }
         browserHost.addView(page, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         if (previousState == null || page.restoreState(previousState) == null) page.loadUrl(importUrl())
-    }
-
-    private fun tryAutoLogin(page: WebView) {
-        if (browser !== page || isFinishing || importJob?.isActive == true || !Repository.hasCredentials()) return
-        page.evaluateJavascript(autoLoginJs(Repository.user, Repository.pass)) { result ->
-            if (browser !== page || result?.contains("submitted") != true) return@evaluateJavascript
-            status.text = "已尝试自动登录。遇到验证码时请手动完成登录。"
-            page.postDelayed({
-                if (browser === page && !isFinishing && importJob?.isActive != true) page.loadUrl(importUrl())
-            }, 1500)
-        }
     }
 
     private fun setGrabEnabled(enabled: Boolean) {
@@ -434,6 +431,7 @@ class ImportActivity : ComponentActivity() {
             browserHost.removeView(page)
             page.destroy()
         }
+        SchoolSession.clearGuest(this)
         super.onDestroy()
     }
 }

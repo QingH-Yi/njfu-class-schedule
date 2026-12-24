@@ -2,6 +2,14 @@ plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
     id 'org.jetbrains.kotlin.plugin.compose'
+    id 'com.chaquo.python'
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.11"
+        pyc { src = false }
+    }
 }
 
 android {
@@ -12,8 +20,10 @@ android {
         applicationId "com.njfu.schedule"
         minSdk 26
         targetSdk 35
-        versionCode 56
-        versionName "2.13.3"
+        versionCode 76
+        versionName "2.15.16"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64' }
         // 只保留中英文资源，去掉 AndroidX 自带的其他语言，减小体积
         resConfigs "zh", "en"
     }
@@ -81,6 +91,7 @@ android {
         }
     }
     packaging {
+        jniLibs { useLegacyPackaging = true }
         resources {
             excludes += ['META-INF/AL2.0', 'META-INF/LGPL2.1']
         }
@@ -96,6 +107,7 @@ dependencies {
     implementation 'androidx.compose.ui:ui'
     implementation 'androidx.compose.ui:ui-graphics'
     implementation 'androidx.compose.material:material-icons-core'
+    implementation 'androidx.compose.material:material-icons-extended'
     implementation 'androidx.compose.material3:material3'
     implementation 'androidx.webkit:webkit:1.11.0'
     // 解析教务系统 HTML 课表
@@ -105,6 +117,13 @@ dependencies {
 
     // JVM 单元测试（解析器回归）
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+    androidTestImplementation 'androidx.test:runner:1.5.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation composeBom
+    androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
+    androidTestImplementation 'androidx.test.espresso:espresso-idling-resource:3.6.1'
+    androidTestImplementation 'com.google.code.findbugs:jsr305:3.0.2'
 
     // Robolectric：在 JVM 上跑安卓/Compose（无需模拟器 / KVM），用于 UI 自动化回归
     testImplementation 'org.robolectric:robolectric:4.13'
@@ -115,3 +134,15 @@ dependencies {
     debugImplementation composeBom
     debugImplementation 'androidx.compose.ui:ui-test-manifest'
 }
+
+// Synthetic, allowlisted transport fixtures live only in the instrumentation APK.
+// Running the same cases on Android checks the Python package we actually ship.
+def academicQaAssets = tasks.register('collectAcademicQaAssets', Sync) {
+    from('src/test/python') {
+        include 'test_academic_entry.py', 'test_academic_layui.py'
+        into 'academic-qa'
+    }
+    into layout.buildDirectory.dir('generated/academicQaAssets')
+}
+android.sourceSets.androidTest.assets.srcDir(layout.buildDirectory.dir('generated/academicQaAssets'))
+tasks.matching { it.name == 'mergeDebugAndroidTestAssets' }.configureEach { dependsOn academicQaAssets }

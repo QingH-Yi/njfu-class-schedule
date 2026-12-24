@@ -639,13 +639,6 @@ object Repository {
         sp.edit().remove("couple_code").remove("couple_bound_at").putBoolean("couple_view", false).apply()
     }
 
-    // ---- 课程投票（唯一会上网的功能）----
-    /** 投票用的匿名设备标识（随机 UUID）。服务端只存它的哈希，不存学号。
-     *  用它实现"每人每门课一票"。清空 App 数据 = 换一个身份。 */
-    var reviewDeviceId: String
-        get() = sp.getString("review_device_id", "") ?: ""
-        set(v) { sp.edit().putString("review_device_id", v).apply() }
-
     fun hasCredentials(): Boolean = user.isNotEmpty() && savedPass && pass.isNotEmpty()
 
     /** HTTP 抓取器的会话 Cookie（跨启动持久化，命中时 0.2s 直接抓） */

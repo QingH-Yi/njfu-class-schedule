@@ -5,6 +5,12 @@
 - 可保存账号密码：打开 App 时后台自动登录+抓取更新（也可关闭，手动点刷新）
 - 支持三校区作息（新庄/淮安/白马）、教学周自动计算、第一周周一起始日可改
 
+## 许可证与使用说明
+
+本项目有权许可的原创部分采用 [MITNC-1.0](../LICENSE)（`LicenseRef-MITNC-1.0`），是源码可查（source-available）项目，而非 OSI 定义的开源软件。内置 njfu-mcp 保留其历史 [MIT 许可证](app/src/main/assets/skills/njfu-mcp/LICENSE)；第三方组件及未确认授权的图片、校园地图和学校标识不纳入本项目许可。详见 [授权范围](../LICENSE-SCOPE.md) 和 [第三方许可](../THIRD_PARTY_NOTICES.md)。
+
+南林通不是南京林业大学官方应用，主要用于个人学习、课表与校园信息查询。请以校方官方结果为准，遵守学校与第三方服务的使用规定、保护账号及个人信息。本次许可证说明不修改此前发布的 APK 及其既有授权。
+
 ## 打包步骤（需要 Android Studio）
 
 1. 安装 [Android Studio](https://developer.android.com/studio)（免费）。

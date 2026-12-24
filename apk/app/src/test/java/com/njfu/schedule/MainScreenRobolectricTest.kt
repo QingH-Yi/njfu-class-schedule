@@ -304,6 +304,17 @@ class MainScreenRobolectricTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w411dp-h1600dp-mdpi")
+    fun downloadWebsiteOpensTheCompleteAddress() {
+        openSettings()
+        scrollSettingsTo("下载网站").performClick()
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val intent = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
+        assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+        assertEquals("http://79.183.183.73:18582/njfu-tgNH1hpbO627RPomSwLQ0nCO/", intent.dataString)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h1600dp-mdpi")
     fun settingsDialogShowsAllSections() {
         // 设置界面美化后仍要能看到全部分组（回归：重构行式卡片别把某组漏掉）。
         openSettings()

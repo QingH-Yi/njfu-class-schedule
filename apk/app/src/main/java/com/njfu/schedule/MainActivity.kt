@@ -313,7 +313,7 @@ class MainActivity : ComponentActivity() {
         /** GitHub 用户名（改名后统一在这里改） */
         const val GITHUB_USER = "QingH-Yi"
         /** APK 下载网站 */
-        const val SITE_URL = "http://79.183.183.73/"
+        const val SITE_URL = "http://79.183.183.73:18582/njfu-tgNH1hpbO627RPomSwLQ0nCO/"
         /** GitHub 源码仓库 */
         const val GITHUB_URL = "https://github.com/$GITHUB_USER/njfu-class-schedule"
         private const val RELEASE_API =

@@ -92,7 +92,7 @@ class Campus:
         self.server = NjfuMcpServer(paths=paths)
         self.authorized = bool(user and (password or paths.cas_jar.is_file()))
         self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                "clientInfo": {"name": "南林课程表", "version": "1"}})
+                                "clientInfo": {"name": "南林通", "version": "1"}})
         self.server.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"})
         tools = self.rpc("tools/list", {})["tools"]
         # Native task forms are separate from chat and never accept model-supplied arguments.

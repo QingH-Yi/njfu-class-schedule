@@ -549,7 +549,7 @@ fun ScheduleApp(refreshState: MutableState<Int>, startOnHome: Boolean = false) {
                                 Spacer(Modifier.width(8.dp))
                             }
                             Column {
-                                Text("南林课程表", fontSize = 18.sp, lineHeight = 23.sp,
+                                Text("南林通", fontSize = 18.sp, lineHeight = 23.sp,
                                     letterSpacing = if (th.deer) 0.6.sp else LocalTextStyle.current.letterSpacing,
                                     fontWeight = FontWeight.Bold, maxLines = 1)
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1121,7 +1121,7 @@ fun AnnouncementDialog(version: String, body: String, url: String, th: AppColors
             DialogHeader(th, "更新公告", SheetGlyph.Notification)
             Spacer(Modifier.height(2.dp))
             Text(
-                version.removePrefix("v").removePrefix("V").let { "南林课程表 v$it" },
+                version.removePrefix("v").removePrefix("V").let { "南林通 v$it" },
                 fontSize = 12.sp, fontWeight = FontWeight.Medium, color = th.accent
             )
             Spacer(Modifier.height(8.dp))
@@ -2167,7 +2167,7 @@ fun SettingsDialog(
                 context, res.first,
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 subject = res.second,
-                text = "南林课程表（Excel，含课程表 + 课程清单两张表）",
+                text = "南林通（Excel，含课程表 + 课程清单两张表）",
                 chooserTitle = "发送课程表到"
             )
         }
@@ -2515,7 +2515,7 @@ fun SettingsDialog(
                                 onClick = { openUrl(context, MainActivity.GITHUB_URL) }) { SettingsChevron(th) }
                             SettingsDivider(th)
                             SettingsRow(th, SheetGlyph.Info, SETTING_TINTS[5], "版本",
-                                subtitle = "南林课程表 v${MainActivity.currentVersionName(context)}")
+                                subtitle = "南林通 v${MainActivity.currentVersionName(context)}")
                         }
                     }
                 }

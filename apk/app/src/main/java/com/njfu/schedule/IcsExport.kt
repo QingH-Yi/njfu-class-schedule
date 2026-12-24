@@ -18,7 +18,7 @@ object IcsExport {
     private val LOCAL_FMT = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss")
 
     fun suggestedFileName(schedule: Schedule): String =
-        "南林课程表-" + schedule.term.replace(Regex("[\\\\/:*?\"<>|]"), "").ifBlank { "未命名学期" } + ".ics"
+        "南林通-" + schedule.term.replace(Regex("[\\\\/:*?\"<>|]"), "").ifBlank { "未命名学期" } + ".ics"
 
     /** 生成 ICS 文本（CRLF 行尾；floating local time，系统日历按本地时区解释） */
     fun buildIcs(

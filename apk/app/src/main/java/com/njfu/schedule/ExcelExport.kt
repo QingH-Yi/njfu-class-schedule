@@ -24,7 +24,7 @@ object ExcelExport {
     /** 建议的导出文件名 */
     fun suggestedFileName(schedule: Schedule): String {
         val term = schedule.term.replace(Regex("[\\\\/:*?\"<>|]"), "").ifBlank { "未命名学期" }
-        return "南林课程表-$term.xlsx"
+        return "南林通-$term.xlsx"
     }
 
     /** 生成整个 .xlsx 文件的字节流 */

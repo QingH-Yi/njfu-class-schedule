@@ -89,8 +89,8 @@ object CoupleCode {
 
     /** 分享给对方的完整文案 */
     fun shareText(code: String): String =
-        "【南林课程表 · 情侣码】\n" +
-            "打开「南林课程表」→ 设置 → 情侣课表 → 粘贴导入 TA 的情侣码：\n" +
+        "【南林通 · 情侣码】\n" +
+            "打开「南林通」→ 设置 → 情侣课表 → 粘贴导入 TA 的情侣码：\n" +
             code
 
     private fun deflate(text: String): ByteArray {

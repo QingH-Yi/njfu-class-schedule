@@ -128,7 +128,7 @@ class ExcelExportTest {
 
     @Test
     fun suggestedFileNameStripsIllegalChars() {
-        assertEquals("南林课程表-2026-2027-1.xlsx", ExcelExport.suggestedFileName(schedule))
-        assertEquals("南林课程表-未命名学期.xlsx", ExcelExport.suggestedFileName(Schedule()))
+        assertEquals("南林通-2026-2027-1.xlsx", ExcelExport.suggestedFileName(schedule))
+        assertEquals("南林通-未命名学期.xlsx", ExcelExport.suggestedFileName(Schedule()))
     }
 }

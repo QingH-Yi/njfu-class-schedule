@@ -657,6 +657,7 @@ fun ScheduleApp(refreshState: MutableState<Int>, startOnHome: Boolean = false) {
                     when (destination) {
                         "settings" -> showSettings = true
                         "refresh" -> openImport()
+                        "home" -> section = CampusSection.Home
                         "me" -> section = CampusSection.Me
                         "chat" -> section = CampusSection.Assistant
                         "grades","level","exams","selection" -> {

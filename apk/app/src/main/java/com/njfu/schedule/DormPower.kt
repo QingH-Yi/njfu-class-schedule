@@ -44,7 +44,7 @@ internal fun schoolPage(url: Uri): Boolean {
 }
 
 internal data class Dorm(val service: String, val building: String, val room: String, val floor: String = "") {
-    fun valid() = service.length in 2..50 && Regex("电费|电控|用电|购电").containsMatchIn(service) &&
+    fun valid() = service.length in 2..50 && (service == XZ_STUDENT_LIGHT || Regex("电费|电控|用电|购电").containsMatchIn(service)) &&
         !Regex("支付|充值|确认|立即|提交|金额|应缴").containsMatchIn(service) &&
         Regex("""[\p{L}0-9()、·~\-]+""").matches(service) &&
         Regex("""[\p{L}0-9()·\-]{1,30}""").matches(building) && !building.startsWith("选择") &&
@@ -171,8 +171,18 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
     private var generation = 0
     private var cookies: CookieManager? = null
     private var browser: WebView? = null
-    private var lastAttempt = 0L
-    private val retry = MeterRetry()
+    private class Timing {
+        var attempted = 0L
+        val retry = MeterRetry()
+    }
+    private val timings = mutableMapOf<Dorm?,Timing>()
+    private var activeDorm:Dorm? = null
+    private var skipNextMeter = false
+    private fun timing(dorm:Dorm?) = timings.getOrPut(dorm) { Timing() }
+    private val retry get() = timing(activeDorm).retry
+    private var lastAttempt:Long
+        get() = timing(activeDorm).attempted
+        set(value) { timing(activeDorm).attempted=value }
     private val homeHost = MeterWindowHost()
     private var homeRoot:android.view.ViewGroup? = null
     private var manual = false
@@ -184,8 +194,17 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
     private var cardUnauthorized = false
     private var pendingVerification = false
     private var guestSso = false
-    var record by mutableStateOf(if (canRemember) PowerRecord.parse(CampusVault.load(ctx,storeKey)) else null)
+    var record by mutableStateOf<PowerRecord?>(null)
         private set
+    var other by mutableStateOf<PowerRecord?>(null)
+        private set
+    val readings get() = listOfNotNull(record,other).sortedBy { it.dorm.xzMeter()?.light == false }
+    val failures = mutableStateMapOf<Dorm,String>()
+    init {
+        val raw = if (canRemember) CampusVault.load(ctx,storeKey) else null
+        record = PowerRecord.parse(raw)
+        other = record?.restoreOther(raw)
+    }
     var status by mutableStateOf("")
         private set
     var host by mutableStateOf("icard.njfu.edu.cn")
@@ -209,28 +228,79 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
         busy = false
     }
 
+    private fun stopForPageError(stopBatch:Boolean=false) {
+        // Keep the generation alive for a failed home read so its finally block
+        // can record the error and hand off to the other meter. Explicit stops
+        // invalidate the generation and never continue the batch.
+        if (homeJob && busy && task?.isActive == true) {
+            skipNextMeter = stopBatch
+            task?.cancel()
+        } else stop()
+    }
+
     private fun persist(r: PowerRecord?) {
-        record = r
+        val previous = readings
+        if (r != null && other?.dorm == r.dorm) other = r
+        else {
+            record = r
+            other = r?.dorm?.companionReading(previous)
+        }
+        val current = readings.map { it.dorm }.toSet()
+        timings.keys.retainAll(current)
+        failures.keys.toList().filterNot { it in current }.forEach { failures.remove(it) }
         // An unidentified visitor can view the current meter but must never restore
         // another visitor's room from a shared empty-user slot after restart.
         if (!canRemember) return
-        CampusVault.save(ctx, storeKey, r?.encode())
+        CampusVault.save(ctx, storeKey, record?.packMeters(other))
         // Remove the previous version's unscoped single text reading on migration.
         prefs.edit().remove(owner).apply()
     }
 
     fun bind(dorm: Dorm) {
         require(dorm.valid())
-        retry.reset()
-        if (record?.dorm != dorm) persist(PowerRecord(dorm))
-        start(restart=true)
+        timing(dorm).retry.reset()
+        if (readings.none { it.dorm == dorm }) persist(PowerRecord(dorm))
+        start(restart=true, target=dorm)
+    }
+
+    fun bindFromHome(dorm:Dorm) {
+        require(dorm.valid())
+        stop()
+        val previous = record?.dorm
+        val selected = readings.firstOrNull { it.dorm == dorm } ?: PowerRecord(dorm)
+        val partner = dorm.companionReading(readings)
+        record = selected
+        other = partner
+        persist(selected)
+        timings.clear()
+        failures.clear()
+        status = ""
+        // A new room restarts the lifecycle effect. Do not mount the hidden
+        // WebView until the previous effect has detached its window.
+        if (previous == dorm) onHome(force=true)
+    }
+
+    fun chooseLighting(light:Dorm) {
+        val ac = readings.firstOrNull { it.dorm.xzMeter()?.light == false } ?: return
+        if (busy || light !in ac.dorm.xzMeter()!!.alternatives(ac.dorm)) return
+        val selected = readings.firstOrNull { it.dorm == light } ?: PowerRecord(light)
+        if (record?.dorm?.service == XZ_OTHER) {
+            other = selected
+            persist(ac)
+        } else {
+            record = selected
+            other = ac
+            persist(selected)
+        }
+        onHome(force=true, only=light)
     }
 
     fun forget() {
         stop()
         persist(null)
-        lastAttempt = 0
-        retry.reset()
+        activeDorm = null
+        timings.clear()
+        failures.clear()
         status = "已清除宿舍和余电记录。"
         manual = true
     }
@@ -324,8 +394,7 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (currentPage(view, request)) {
                     failedPage = true
-                    if (homeJob) retry.failed(System.currentTimeMillis())
-                    stop()
+                    stopForPageError()
                     loading = false
                     status = "网络连接失败，未更新电量。"
                 }
@@ -340,8 +409,7 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
                     loading = false
                     return
                 }
-                if (homeJob && !issue.loginNeeded) retry.failed(System.currentTimeMillis())
-                stop()
+                stopForPageError(response.statusCode in setOf(401,403,429))
                 loading = false
                 needsLogin = issue.loginNeeded
                 status = issue.message
@@ -368,15 +436,25 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
     fun nextHomeCheck():Long {
         if (busy) return 5_000 // local check only, never queues another request
         if (needsLogin || record==null) return 300_000
-        return retry.waitMs(System.currentTimeMillis(),record?.at ?: 0L,lastAttempt).coerceIn(1_000,900_000)
+        val now = System.currentTimeMillis()
+        return readings.minOf { r -> timing(r.dorm).let { it.retry.waitMs(now,r.at,it.attempted) } }
+            .coerceIn(1_000,900_000)
     }
 
-    fun onHome(force:Boolean = false) {
+    fun onHome(force:Boolean = false, only:Dorm? = null) {
         val now = System.currentTimeMillis()
         if (homeRoot?.isAttachedToWindow != true) return
-        if (!force && retry.waitMs(now,record?.at ?: 0L,lastAttempt)>0) return
-        if (homeMeterDue(record != null, busy, needsLogin, inPowerPage || browser?.parent != null,
-                force, now, lastAttempt, record?.at ?: 0)) start(restart=force, fromHome=true)
+        val due = readings.filter { r ->
+            val clock = timing(r.dorm)
+            (only == null || only == r.dorm) &&
+                (force || clock.retry.waitMs(now,r.at,clock.attempted)==0L) &&
+                homeMeterDue(true,busy,needsLogin,inPowerPage || browser?.parent != null,
+                    force,now,clock.attempted,r.at)
+        }
+        val first = due.firstOrNull() ?: return
+        val changed = activeDorm != null && activeDorm != first.dorm
+        start(restart=force || other!=null || changed || failedPage, fromHome=true,
+            target=first.dorm, next=due.getOrNull(1)?.dorm)
     }
 
     fun onHomeInactive() {
@@ -395,6 +473,12 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
         status = "已停止本次刷新，保留上次确认的读数。"
     }
 
+    private var manualSelection = false
+    fun prepareManualSelection() {
+        stop()
+        manualSelection = true
+    }
+
     fun open(power: Boolean) {
         if (browser == null && !SchoolSession.isolated()) { status = SchoolSession.UPDATE_WEBVIEW; return }
         pageResumed = true
@@ -403,7 +487,11 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
         inPowerPage = power
         homeHost.detach()
         homeJob = false // the visible service now owns any in-flight reading
-        if (!power) {
+        if (power && manualSelection) {
+            manualSelection=false
+            pauseForManual()
+            view().loadUrl(ICARD_HOME)
+        } else if (!power) {
             stop()
             manual = true
             status = ""
@@ -411,7 +499,7 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
         } else if (!busy) {
             if (pendingVerification) start(fromSso = true)
             else if (needsLogin && host == "icard.njfu.edu.cn") signIn(true)
-            else start()
+            else start(restart=other!=null)
         }
     }
 
@@ -432,7 +520,9 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
         status = "可手动选择宿舍，查到电量后点「记住当前宿舍」。"
     }
 
-    fun start(restart: Boolean = false, capture: Boolean = false, fromSso: Boolean = false, fromHome:Boolean = false) {
+    fun start(restart: Boolean = false, capture: Boolean = false, fromSso: Boolean = false, fromHome:Boolean = false,
+              target:Dorm? = null, next:Dorm? = null) {
+        activeDorm = if (capture) null else target ?: record?.dorm
         // Existing pages have already been attached to an isolated profile by view().
         if (browser == null && !SchoolSession.isolated()) {
             if (fromHome) { lastAttempt = System.currentTimeMillis(); retry.failed(lastAttempt) }
@@ -442,7 +532,8 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
         stop()
         val id = generation
         homeJob = fromHome
-        val saved = if (capture) null else record?.dorm
+        skipNextMeter = false
+        val saved = activeDorm
         manual = capture
         val existing = browser
         val page = view()
@@ -467,7 +558,7 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
             var stage = ""
             var verified = false
             val started = android.os.SystemClock.elapsedRealtime()
-            val deadline = started + when { capture -> 3500L; fromHome -> 24_000L; else -> 90_000L }
+            val deadline = started + when { capture -> 3500L; fromHome -> if (saved?.xzMeter()!=null) 48_000L else 24_000L; else -> 90_000L }
             try {
                 if (restart) delay(650)
                 while (isActive && id == generation) {
@@ -532,7 +623,9 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
                     if (stage == "reading" && result != null) {
                         val fresh = PowerRecord.fromPage(result,saved,System.currentTimeMillis())
                         if (fresh != null) {
-                            persist(fresh.withHistory(record))
+                            persist(fresh.withHistory(readings.firstOrNull { it.dorm == fresh.dorm }))
+                            failures.remove(fresh.dorm)
+                            activeDorm = fresh.dorm
                             verified = true; retry.reset()
                             flush()
                             status = "已更新 · " + fresh.readingLabel()
@@ -574,9 +667,20 @@ internal class DormPower(private val ctx: Context, private val owner: String) {
                 status = "本次未能读取电量，请打开电费页检查。"
             } finally {
                 if (generation == id) {
-                    if (fromHome && !verified && !needsLogin) retry.failed(System.currentTimeMillis())
+                    if (fromHome && !verified && !needsLogin) {
+                        val now = System.currentTimeMillis()
+                        retry.failed(now)
+                        if (skipNextMeter) readings.filter { it.dorm != saved }.forEach { timing(it.dorm).retry.failed(now) }
+                    }
                     homeHost.detach(); busy = false; homeJob = false
-                    if (fromHome && !pageResumed) page.onPause()
+                    if (fromHome && !pageResumed) {
+                        page.onPause()
+                        if (!verified && !needsLogin && saved != null && other!=null) failures[saved] = "本次未更新"
+                        if (next != null && !needsLogin && !skipNextMeter) scope.launch {
+                            yield()
+                            if (generation == id && !pageResumed) onHome(force=true,only=next)
+                        }
+                    }
                 }
             }
         }

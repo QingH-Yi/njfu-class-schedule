@@ -59,6 +59,8 @@ internal fun PowerReading(th: AppColors, autoRefresh: Boolean = false, allowRefr
                 RoundedCornerShape(14.dp)).padding(8.dp),tint=th.accent)
             Text("尚未绑定宿舍。首次在南林智慧校园确认房间后，首页会显示校方读数。", color = th.textSecondary, fontSize = 14.sp)
         }
+    } else if (record.dorm.xzMeter() != null) {
+        SplitMeterReadings(power, th, allowRefresh, autoRefresh)
     } else {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val amount=record.value.toDoubleOrNull()
@@ -96,17 +98,91 @@ internal fun PowerReading(th: AppColors, autoRefresh: Boolean = false, allowRefr
 }
 
 @Composable
-private fun DormEditor(power: DormPower, dismiss: () -> Unit) {
+private fun SplitMeterReadings(power:DormPower, th:AppColors, allowRefresh:Boolean, home:Boolean) {
+    val readings = power.readings
+    val first = power.record?.dorm ?: return
+    val ac = readings.firstOrNull { it.dorm.xzMeter()?.light == false }?.dorm
+    val choices = ac?.xzMeter()?.alternatives(ac).orEmpty()
+    var choosing by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            val building = when (first.service) {
+                XZ_STUDENT_LIGHT -> first.building
+                XZ_XUANWU -> "玄武公寓" + first.building.removeSuffix("照明")
+                else -> "其他公寓 · " + first.xzMeter()!!.building
+            }
+            Text("新庄 · " + building + " · " + first.room,
+                Modifier.weight(1f),fontWeight=FontWeight.Medium,fontSize=14.sp)
+            if (home && allowRefresh && power.busy) TextButton(power::cancelHomeRead) { Text("停止") }
+        }
+        readings.forEach { r ->
+            HorizontalDivider(color=th.divider.copy(alpha=.5f))
+            val kind = r.dorm.xzMeter()!!.title
+            val amount = r.value.toDoubleOrNull()
+            val warning = when {
+                amount == null -> ""
+                amount < 0 -> "已欠费"
+                r.unit == "度" && amount <= 10 -> "电量偏低"
+                else -> ""
+            }
+            val tint = if(warning.isNotBlank()) MaterialTheme.colorScheme.error else th.accent
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Text(kind + if(r.unit=="元") "电费余额" else "剩余电量",
+                    Modifier.weight(1f),fontSize=14.sp,fontWeight=FontWeight.Medium)
+                Text(r.readingLabel(),color=tint,fontSize=18.sp,fontWeight=FontWeight.Bold)
+                if (allowRefresh) IconButton(enabled=!power.busy && !power.needsLogin,
+                    onClick={ if(home) power.onHome(force=true,only=r.dorm) else power.start(restart=true,target=r.dorm) }) {
+                    Box(Modifier.semantics { contentDescription="刷新"+kind+"电量" }) {
+                        SheetIcon(SheetGlyph.Refresh,th.textSecondary,20.dp)
+                    }
+                }
+            }
+            val details = listOfNotNull(warning.takeIf { it.isNotEmpty() }, r.fee?.let { "余额 $it 元" },
+                r.daysLeft()?.let { "约可用 $it 天" }, r.updatedLabel(),power.failures[r.dorm])
+            Text(details.joinToString(" · "),fontSize=12.sp,lineHeight=17.sp,color=th.textSecondary)
+        }
+        if(home && choices.size>1) {
+            val light = readings.firstOrNull { it.dorm.xzMeter()?.light == true }
+            TextButton({choosing=true},enabled=!power.busy) {
+                Text("照明来源")
+            }
+            if(choosing) AlertDialog(onDismissRequest={choosing=false}, title={Text("选择照明项目")},
+                text={Column {
+                    Text("宿舍仍为其他公寓。校方将 9–13 栋的照明另列，切换照明来源不改变空调读数。")
+                    choices.forEach { option ->
+                        TextButton({choosing=false;power.chooseLighting(option)}) {
+                            val group = if (option.service==XZ_STUDENT_LIGHT) "研究生楼及9-13幢照明" else "玄武公寓"
+                            Text((if (light?.dorm==option) "当前 · " else "")+option.building+"（"+group+"）")
+                        }
+                    }
+                }},confirmButton={TextButton({choosing=false}) { Text("取消") }})
+        }
+    }
+}
+
+@Composable
+internal fun DormEditor(power: DormPower, fromHome:Boolean=false, official:(()->Unit)?=null, onSaved:(()->Unit)?=null, dismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val existing = power.record?.dorm
-    var service by remember { mutableStateOf(existing?.service.orEmpty()) }
+    var service by remember { mutableStateOf(existing?.service ?: XZ_OTHER) }
     var building by remember { mutableStateOf(existing?.building.orEmpty()) }
     var floor by remember { mutableStateOf(existing?.floor.orEmpty()) }
     var room by remember { mutableStateOf(existing?.room.orEmpty()) }
     fun clean(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC)
         .replace(Regex("\\s+"), "").replace('–','-').replace('—','-')
     val dorm = Dorm(clean(service),clean(building),clean(room),clean(floor))
+    var custom by remember { mutableStateOf(existing != null && existing.service !in xzBuildings) }
+    var groupOpen by remember { mutableStateOf(false) }
+    var buildingOpen by remember { mutableStateOf(false) }
+    fun selectService(next:String) {
+        if(service!=next) {
+            service=next
+            building=""
+            floor=""
+            room=""
+        }
+    }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             val profile = withContext(Dispatchers.IO) {
@@ -125,6 +201,7 @@ private fun DormEditor(power: DormPower, dismiss: () -> Unit) {
                 }.getOrNull()
             }
             if (profile != null) {
+                custom = profile.service !in xzBuildings
                 service = profile.service
                 building = profile.building
                 floor = profile.floor
@@ -132,20 +209,62 @@ private fun DormEditor(power: DormPower, dismiss: () -> Unit) {
             } else Toast.makeText(context, "没有找到有效的宿舍信息", Toast.LENGTH_SHORT).show()
         }
     }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("我的宿舍") }, text = {
+    AlertDialog(onDismissRequest = dismiss, title = { Text("选择宿舍") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("填写学校页面上的项目和楼栋全称。房间号保留连字符，楼层只在有单独选项时填写。")
-            CampusField("电费项目名称",service) { service = it.take(50) }
-            TextButton({ service = BAIMA_SERVICE }) { Text(BAIMA_SERVICE, fontSize = 13.sp) }
-            CampusField("楼栋",building) { building = it.take(30) }
-            CampusField("楼层（可选）",floor) { floor = it.take(12) }
+            ChoiceRow(linkedMapOf(false to "新庄校区",true to "其他校区 / 手填"),custom) {
+                if(custom!=it) {
+                    custom=it
+                    selectService(if(it) "" else XZ_OTHER)
+                }
+            }
+            if (!custom) {
+                Text("电费项目",fontSize=13.sp)
+                Box {
+                    OutlinedButton({groupOpen=true},Modifier.fillMaxWidth()) {
+                        Text(xzGroupLabels[service] ?: "选择项目")
+                    }
+                    DropdownMenu(groupOpen,{groupOpen=false}) {
+                        xzGroupLabels.forEach { (key,title) ->
+                            DropdownMenuItem({Text(title)},{groupOpen=false; selectService(key)})
+                        }
+                    }
+                }
+                Text("楼栋",fontSize=13.sp)
+                Box {
+                    OutlinedButton({buildingOpen=true},Modifier.fillMaxWidth()) {
+                        Text(dormBuildingLabel(service,building).ifBlank { "选择楼栋" })
+                    }
+                    DropdownMenu(buildingOpen,{buildingOpen=false},modifier=Modifier.heightIn(max=290.dp)) {
+                        xzBuildings[service].orEmpty().distinctBy { dormBuildingLabel(service,it) }.forEach { item ->
+                            DropdownMenuItem({Text(dormBuildingLabel(service,item))},{
+                                buildingOpen=false
+                                if(dormBuildingLabel(service,building)!=dormBuildingLabel(service,item)) {
+                                    building=item; room=""; floor=""
+                                }
+                            })
+                        }
+                    }
+                }
+            } else {
+                Text("按学校页面填写项目和楼栋全称。楼层只在有单独选项时填写。",fontSize=13.sp)
+                CampusField("电费项目名称",service) { service = it.take(50) }
+                TextButton({ selectService(BAIMA_SERVICE) }) { Text(BAIMA_SERVICE, fontSize = 13.sp) }
+                CampusField("楼栋",building) { building = it.take(30) }
+                CampusField("楼层（可选）",floor) { floor = it.take(12) }
+            }
             CampusField("房间号",room) { room = it.take(24) }
-            Text("同一电表累计至少 6 小时的耗电读数后，按日均用量估算可用天数。充值后重新统计。", fontSize = 12.sp)
+            if (dorm.companionReading(power.readings)!=null)
+                Text("首页同时显示照明和空调，两路分别刷新。",fontSize=13.sp)
+            if(official!=null) TextButton({dismiss();official()}) { Text("去一卡通网页选宿舍") }
             TextButton({ pick.launch(arrayOf("application/json","text/plain","application/octet-stream")) }) { Text("导入宿舍配置文件") }
             if (existing != null) TextButton({ power.forget(); dismiss() }) { Text("取消绑定并清除余电记录") }
         }
     }, confirmButton = {
-        Button(enabled = dorm.valid(), onClick = { dismiss(); power.bind(dorm) }) { Text("保存并查询") }
+        Button(enabled = dorm.valid(), onClick = {
+            dismiss()
+            if(fromHome || onSaved!=null) power.bindFromHome(dorm) else power.bind(dorm)
+            onSaved?.invoke()
+        }) { Text("保存并查询") }
     }, dismissButton = { TextButton(dismiss) { Text("取消") } })
 }
 

@@ -102,11 +102,13 @@ internal fun handleHomeMeterShortcut(id: String, bound: Boolean, needsLogin: Boo
 
 @Composable
 internal fun HomeMeterHeader(th: AppColors, bound: Boolean, needsLogin: Boolean, busy: Boolean,
-    onRefresh: () -> Unit, onBindOrLogin: () -> Unit) {
-    DashHeading("宿舍电费余额", when {
+    onRefresh: () -> Unit, onBindOrLogin: () -> Unit, split:Boolean=false, paired:Boolean=false) {
+    DashHeading(if(split) "宿舍剩余电量" else "宿舍电费余额", when {
         !bound -> "绑定宿舍"
         needsLogin -> "去登录"
         busy -> "刷新中"
+        paired -> "刷新两路"
+        split -> "刷新电量"
         else -> "刷新余额"
     }, th) {
         handleHomeMeterShortcut("electricity", bound, needsLogin, busy, {}, onRefresh, { onBindOrLogin() })
@@ -238,8 +240,17 @@ internal fun CampusDashboard(section: CampusSection, th: AppColors, schedule: Sc
         if (home) {
             val power = LocalPower.current
             HomeMeterHeader(th, power.record != null, power.needsLogin, power.busy,
-                onRefresh = { power.onHome(force=true) }, onBindOrLogin = { onOpen("powerWeb") })
-            DashCard(th) { PowerReading(th, autoRefresh = true) }
+                onRefresh = { power.onHome(force=true) }, onBindOrLogin = { onOpen("powerWeb") },
+                split=power.record?.dorm?.xzMeter()!=null, paired=power.other!=null)
+            var selecting by remember { mutableStateOf(false) }
+            DashCard(th) {
+                PowerReading(th, autoRefresh = true)
+                OutlinedButton({selecting=true},Modifier.fillMaxWidth()) { Text("选择宿舍") }
+            }
+            if(selecting) DormEditor(power,fromHome=true,official={
+                power.prepareManualSelection()
+                onOpen("powerWeb")
+            }) { selecting=false }
         }
         if (section == CampusSection.Me) DashCard(th) { ProfileRow(profile, th, schedule, onOpen) }
         if (home) {
@@ -333,7 +344,13 @@ internal fun CampusDashboard(section: CampusSection, th: AppColors, schedule: Sc
             }
             Tasks(th)
         } else if (section == CampusSection.Tools) {
-            Shortcuts(th, true, onOpen)
+            val power = LocalPower.current
+            var selecting by remember { mutableStateOf(false) }
+            Shortcuts(th, true) { id -> if (id=="electricity") selecting=true else onOpen(id) }
+            if(selecting) DormEditor(power,official={
+                power.prepareManualSelection()
+                onOpen("powerWeb")
+            },onSaved={onOpen("home")}) {selecting=false}
             Tasks(th)
         } else {
             val actions = listOf("account" to "校园账号", "refresh" to "导入或更新课表", "settings" to "课表设置",

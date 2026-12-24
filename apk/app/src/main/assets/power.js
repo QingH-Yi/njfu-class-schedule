@@ -46,7 +46,12 @@
         /^#\/?plat\/shouyeUser\/?(?:\?|$)/i.test(location.hash);
     const onForm = /(选择楼栋|选择楼幢|选择公寓|楼栋|楼幢|宿舍楼)/.test(body) &&
         /(房间|房号|寝室号|宿舍号)/.test(body);
-    const isService = str => str.length <= 50 && /电费|电控|用电|购电/.test(str) &&
+    const xzGroups = new Map([
+        ['本部其他公寓用电','其他公寓'],
+        ['本部玄武公寓电费','玄武公寓'],
+        ['本部研楼及9-13栋照明','研究生楼及9-13幢照明']
+    ]);
+    const isService = str => str.length <= 50 && (xzGroups.has(str) || /电费|电控|用电|购电/.test(str)) &&
         !/确认|支付|充值|金额|账单|应缴|立即|余额/.test(str);
     // The 2026-12 card portal redirects the old /plat/shouyeUser entry to a
     // three-step charger: campus picker -> building-group picker -> room form.
@@ -92,6 +97,13 @@
         return response(s.done.campus ? 'opening' : 'campus');
     }
     if (mode === 'auto' && profile && campusList) {
+        const exact = xzGroups.get(profile.service);
+        if (exact) {
+            if (!body.includes('新庄校区')) return response('campus');
+            const item = label(document, t => t === exact);
+            if (clickOnce('buildingGroup', item)) return response('opening');
+            return response(s.done.buildingGroup ? 'opening' : 'groups');
+        }
         const groupName = compact(profile.service)
             .replace(/^(新庄|白马|淮安)(?:校区)?/,'').replace(/电费$/,'');
         const groupMatches = all(document,'p,span,li,div,label').filter(el => {
@@ -101,7 +113,7 @@
                 (buildingInGroup(profile.building, cleanedValue) ||
                     (!!groupName && compactValue === groupName));
         });
-        const group = groupMatches.length ? groupMatches[groupMatches.length - 1] : null;
+        const group = groupMatches.length === 1 ? groupMatches[0] : null;
         if (clickOnce('buildingGroup',group)) return response('opening');
         return response(s.done.buildingGroup ? 'opening' : 'groups');
     }
@@ -137,8 +149,10 @@
     // Only work on an electricity form. Match its service title as well as room.
     const knownService = profile && (title === profile.service || body.includes(profile.service));
     const header = all(document, 'h1,h2,h3,h4,span,div,p,strong').find(el =>
-        el.childElementCount === 0 && isService(text(el)) && /电费$|电控$|用电$/.test(text(el)));
+        el.childElementCount === 0 && isService(text(el)) && (xzGroups.has(text(el)) || /电费$|电控$|用电$/.test(text(el))));
     const specificTitle = isService(title) && !/^(缴电费|电费查询|电费缴纳|宿舍电费)$/.test(title);
+    if (profile && xzGroups.has(profile.service) && (xzGroups.has(title) && title !== profile.service ||
+        header && xzGroups.has(text(header)) && text(header) !== profile.service)) return response('mismatch');
     const service = knownService ? profile.service : specificTitle ? title : (header ? text(header) : isService(title) ? title : '');
     if (!service || !isService(service)) return response('unknown');
     if (profile && !knownService) return response('mismatch');
@@ -170,6 +184,9 @@
         const popup = all(document,'.van-picker,.van-action-sheet,.van-popup,[role=listbox],.picker-modal,.weui-picker,.vux-popup-picker,.mint-popup,.popup')
             .find(el => !el.contains(f.row));
         if (popup && s.open === key) {
+            // A missing meter must never fall back to the selected/default building.
+            if (key === 'building' && xzGroups.has(service) && all(popup,'.scroller-item').length &&
+                !all(popup,'.scroller-item').some(el => text(el) === goal)) return 'fields';
             const vuxGoal = all(popup,'.scroller-item').find(el => text(el) === goal);
             if (vuxGoal) {
                 const column = vuxGoal.closest('.vux-picker-item') || popup;
@@ -208,7 +225,9 @@
                         for (let i = 1; i <= 12; i++) {
                             setTimeout(() => send('mousemove', startY + delta * i / 12), 25 + i * 20);
                         }
-                        setTimeout(() => send('mouseup', startY + delta), 25 + 13 * 20);
+                        // Settle before release so the wheel does not coast past the chosen meter.
+                        setTimeout(() => send('mousemove', startY + delta), 540);
+                        setTimeout(() => send('mouseup', startY + delta), 640);
                     }
                 }
                 return 'picker';
@@ -290,6 +309,10 @@
         if (!clickOnce('lookup',lookup)) return response('query');
         return response('query');
     }
+    // Some lighting pages echo the room in the result. An old result may still
+    // be visible while the newly selected room is being looked up.
+    const echoed = body.match(/房间号[:：]([A-Za-z0-9-]+)[,，;；。]/);
+    if (echoed && echoed[1] !== actual.room) return response('query');
     if (!value) { s.changed=true; return response('query'); }
     if (profile && mode === 'auto' && value === s.before && !s.changed) return response('unchanged');
     return {stage:'reading', profile:actual, ...meter};

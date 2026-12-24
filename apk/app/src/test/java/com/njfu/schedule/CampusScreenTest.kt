@@ -82,6 +82,47 @@ class CampusScreenTest {
         ui.runOnIdle { org.junit.Assert.assertEquals(2,navigate);org.junit.Assert.assertEquals(1,refresh) }
     }
 
+    @Test fun splitMeterCardSeparatesZeroEnergyFromAnUnconfirmedSecondReading() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val power = DormPower(ctx,"")
+        val save = power.javaClass.getDeclaredMethod("persist",PowerRecord::class.java).apply { isAccessible=true }
+        val ac = Dorm(XZ_OTHER,"01栋空调","301")
+        save.invoke(power,PowerRecord(ac,"0.00",10,fee="-0.40"))
+        ui.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(LocalPower provides power) {
+                PowerReading(appColors(false,0,180))
+            }
+        }
+        ui.onNodeWithText("照明剩余电量").assertIsDisplayed()
+        ui.onNodeWithText("空调剩余电量").assertIsDisplayed()
+        ui.onNodeWithText("等待首次查询").assertIsDisplayed()
+        ui.onNodeWithText("0.00 度").assertIsDisplayed()
+        ui.runOnIdle { save.invoke(power,PowerRecord(ac.copy(building="01栋照明"),"42.30",11)) }
+        ui.onNodeWithText("42.30 度").assertIsDisplayed()
+        ui.onNodeWithText("0.00 度").assertIsDisplayed()
+        ui.onNodeWithText("等待首次查询").assertDoesNotExist()
+        ui.runOnIdle { save.invoke(power,PowerRecord(Dorm(XZ_STUDENT_LIGHT,"学生公寓10幢","301"),"32.10",20)) }
+        ui.onNodeWithText("新庄 · 学生公寓10幢 · 301").assertIsDisplayed()
+        ui.onNodeWithText("0.00 度").assertDoesNotExist()
+        ui.onNodeWithText("42.30 度").assertDoesNotExist()
+        ui.runOnIdle { power.forget(); power.dispose() }
+        assertTrue(power.readings.isEmpty())
+    }
+
+    @Test fun homeAndToolPickerCanSelectBothMetersWithoutErasingOnCancel() {
+        showEmptyHome()
+        ui.onNodeWithText("选择宿舍").performScrollTo().performClick()
+        ui.onNodeWithText("选择楼栋").performScrollTo().performClick()
+        ui.onNodeWithText("10栋").performScrollTo().performClick()
+        ui.onNodeWithText("首页同时显示照明和空调",substring=true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithText("绑定宿舍").assertExists()
+        ui.onNodeWithTag("nav-Tools").performClick()
+        ui.onNodeWithText("查电费").performScrollTo().performClick()
+        ui.onNodeWithText("选择楼栋").assertExists()
+        ui.onNodeWithText("取消").performClick()
+    }
+
     @Test fun gradesAreAnIndependentDestinationWithFourOfflineStates() {
         showEmptyHome()
         ui.onNodeWithTag("nav-Grades").performClick()

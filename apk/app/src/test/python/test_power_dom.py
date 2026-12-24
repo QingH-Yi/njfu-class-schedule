@@ -135,6 +135,33 @@ class PowerDOMTest(unittest.TestCase):
                 self.assertEqual("reading" if replace else "unchanged", result["stage"])
                 self.assertEqual([1,False],page.evaluate("[queries,paid]"))
 
+    def test_lighting_result_must_match_the_room_even_in_manual_capture(self):
+        page=self.form()
+        page.select_option("#b",label="测试楼")
+        page.fill("#r","A-000")
+        for room,stage in (("A-001","query"),("A-000","reading")):
+            page.locator("#meter").evaluate("(el,room)=>el.textContent='房间号:'+room+'，剩余电量0.00度'",room)
+            self.assertEqual(stage,self.sample(page,"capture")["stage"])
+
+    def test_xinzhuang_matches_service_and_exact_meter_before_reading(self):
+        for service, building in (("本部其他公寓用电","01栋照明"),("本部其他公寓用电","01栋空调"),
+                                  ("本部研楼及9-13栋照明","学生公寓9幢"),("本部玄武公寓电费","九栋照明")):
+            with self.subTest(service=service,building=building):
+                html=FORM.replace("测试区电费",service).replace("<option>测试楼</option>",
+                    "<option>01栋照明</option><option>01栋空调</option><option>学生公寓9幢</option><option>九栋照明</option>")
+                page=self.form(html)
+                page.evaluate("window.reply='房间剩余电量12.50度'")
+                profile=dict(FLOOR,service=service,building=building)
+                def step(p):
+                    return page.evaluate("p => ("+self.step+")(p,1,'auto',"+self.reader+")",p)
+                wrong=dict(profile,service="本部玄武公寓电费" if service!="本部玄武公寓电费" else "本部其他公寓用电")
+                self.assertEqual("mismatch",step(wrong)["stage"])
+                for _ in range(8):
+                    data=step(profile)
+                self.assertEqual("reading",data["stage"])
+                self.assertEqual(profile,data["profile"])
+                self.assertEqual([building,1,False],page.evaluate("[b.value,queries,paid]"))
+
     def test_new_campus_and_building_group_picker_reaches_meter_without_paying(self):
         profile = {"service": "白马杉苑1-5幢竹1幢电费", "building": "杉苑2幢",
                    "floor": "", "room": "A-000"}

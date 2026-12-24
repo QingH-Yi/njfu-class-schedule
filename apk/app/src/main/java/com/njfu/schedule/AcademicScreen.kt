@@ -25,13 +25,14 @@ internal val gradeTabs = linkedMapOf("grades" to "课程成绩","level" to "等�
 @Composable
 internal fun AcademicScreen(th: AppColors, today: LocalDate, kind: String, revision: Int, modifier: Modifier,
     onKind: (String) -> Unit, onAccount: () -> Unit, onSummary: (AcademicReport) -> Unit,
-    campusCall: CampusCall = CampusRuntime::run) {
+    campusCall: CampusCall = CampusRuntime::run, readGate: AcademicReadGate = CampusAcademicReads.gate) {
     val ctx = LocalContext.current
     val login = remember(revision, Repository.user) { CampusSession.current(ctx) }
     SecureCampusWindow(login != null)
     var semester by remember(login?.user, kind) { mutableStateOf("") }
+    val term = remember(login?.user,revision) { Repository.loadSchedule().term }
     val cacheKey = "academic:" + login?.user + ":" + (if (kind == "exams") "exams-v2" else kind) +
-        (if (semester.isEmpty()) "" else ":$semester")
+        (if (semester.isNotEmpty()) ":$semester" else if(term.isNotBlank()) ":default:$term" else "")
     val request = login?.let { AcademicRequest(it.user, kind, revision, today, semester) }
     val visibleRequest by rememberUpdatedState(request)
     val publish by rememberUpdatedState(onSummary)
@@ -42,26 +43,30 @@ internal fun AcademicScreen(th: AppColors, today: LocalDate, kind: String, revis
         mutableStateOf(if (login == null) null else readAcademicReport(CampusVault.load(ctx,cacheKey)))
     }
     var note by remember(cacheKey,revision) { mutableStateOf("") }
+    var pacing by remember(cacheKey,revision) { mutableStateOf("") }
     var busy by remember(request,refresh) { mutableStateOf(request != null) }
     var filter by remember(cacheKey,revision) { mutableStateOf("") }
     var needAuth by remember(cacheKey,revision) { mutableStateOf(login == null) }
 
     LaunchedEffect(request, refresh) {
-        if (request == null) return@LaunchedEffect
-        note = ""
+        if (request == null || login == null) return@LaunchedEffect
+        pacing = ""
         needAuth = false
         try {
-            val req = CampusQuery("academic",today,"xz","0102").json(today).apply {
-                addProperty("kind",kind)
-                if (request.semester.isNotEmpty()) addProperty("semester",request.semester)
-            }
-            val answer = CampusSession.queryReply(login,campusCall(ctx,login,req).trim())
+            val received = CampusAcademicReads.report(ctx,login,today,kind,request.semester,term,campusCall,readGate)
             currentCoroutineContext().ensureActive()
             if (!request.stillCurrent(visibleRequest, CampusSession.current(ctx)?.user)) return@LaunchedEffect
+            pacing = received.notice
+            val answer = received.value?.raw?.let { CampusSession.queryReply(login,it) } ?: run {
+                if (note.isEmpty() && data != null) note = "本次未重新核实。"
+                return@LaunchedEffect
+            }
+            note = ""
             needAuth = answer.startsWith("REAUTH:")
             val verified = if (answer.startsWith("{")) readAcademicReport(answer, fresh = true) else null
-            if (verified != null && (request.semester.isEmpty() || verified.semester == request.semester)) {
-                data = verified
+            if (verified != null && verified.date == today.toString() && (request.semester.isEmpty() || verified.semester == request.semester)) {
+                if (verified.missingBatches == 0 || data?.missingBatches != 0) data = verified
+                else note = "本次只取得部分考试批次，未替换上次完整记录。"
                 if (verified.missingBatches == 0) {
                     CampusVault.save(ctx,cacheKey,answer)
                     if (kind == "grades" || kind == "exams" && request.semester.isEmpty()) publish(verified)
@@ -83,7 +88,7 @@ internal fun AcademicScreen(th: AppColors, today: LocalDate, kind: String, revis
     }
     AcademicBody(th, kind, modifier, data, note, busy, needAuth, login != null, filter,
         onKind, onAccount, { refresh++ }, { filter = it }, { examWeb = true },
-        semester, academicTerms(today), { semester = it })
+        semester, academicTerms(today), { semester = it }, pacing)
 }
 
 /** All sections share one scrolling viewport so the rows stay reachable with a large font/IME. */
@@ -91,7 +96,7 @@ internal fun AcademicScreen(th: AppColors, today: LocalDate, kind: String, revis
 internal fun AcademicBody(th: AppColors, kind: String, modifier: Modifier, data: AcademicReport?, note: String,
     busy: Boolean, needAuth: Boolean, signedIn: Boolean, filter: String, onKind: (String) -> Unit,
     onAccount: () -> Unit, refresh: () -> Unit, onFilter: (String) -> Unit, openExamWeb: () -> Unit,
-    semester: String = "", terms: List<String> = emptyList(), onTerm: (String) -> Unit = {}) {
+    semester: String = "", terms: List<String> = emptyList(), onTerm: (String) -> Unit = {}, pacing: String = "") {
     val rows = remember(data, filter) { data?.matches(filter).orEmpty() }
     key(kind) {
         LazyColumn(modifier.testTag("academic-list"),
@@ -132,6 +137,10 @@ internal fun AcademicBody(th: AppColors, kind: String, modifier: Modifier, data:
                 }
             }
             if (busy) item("progress") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            if (signedIn) item("pacing") {
+                Text(pacing.ifBlank { if (busy) SCHOOL_READ_PROGRESS + (if (data != null) " 下方为上次记录。" else "") else "同项完整结果保留 60 秒；查询未完成时请稍候再试。" },
+                    color=th.textSecondary,fontSize=12.sp)
+            }
             if (note.isNotBlank()) item("notice") {
                 Column {
                     Text(note, color=th.textSecondary)

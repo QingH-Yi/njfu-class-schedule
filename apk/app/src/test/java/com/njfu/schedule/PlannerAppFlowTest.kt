@@ -34,13 +34,13 @@ class PlannerAppFlowTest {
         CampusSession.saveModel(ctx,Planner(DEEPSEEK_BASE,"demo","dummy-key"))
         val calls=mutableListOf<String>()
         val run: CampusCall = { _, _, request ->
-            val action = request["action"].asString
+            val action = if (request["action"].asString=="academic") request["kind"].asString else request["action"].asString
             calls += action
             when(action) {
                 "exams" -> "REAUTH:登录已过期。诊断码 E1。"
                 "login" -> "ok"
-                "grades" -> "合成课 88"
-                "selection" -> "模拟选课已确认"
+                "grades" -> """{"date":"2026-12-23","items":[{"课程名称":"合成课","成绩":"88"}]}"""
+                "selection" -> """{"date":"2026-12-23","items":[{"选课状态":"模拟选课已确认"}]}"""
                 else -> error("Unexpected action")
             }
         }
@@ -66,7 +66,7 @@ class PlannerAppFlowTest {
                 ui.onNodeWithText("南林统一身份认证").assertDoesNotExist()
                 ui.onNodeWithText("当前服务仍未接受登录",substring=true).assertExists()
                 submit("成绩")
-                ui.onNodeWithText("njfu-mcp · 课程成绩\n合成课 88").assertExists()
+                ui.onNodeWithText("njfu-mcp · 课程成绩\n课程名称：合成课  成绩：88").assertExists()
                 submit("用njfu_jw_selection查一下")
                 ui.onNodeWithText("模拟选课已确认",substring=true).assertExists()
                 assertEquals(listOf("exams","login","exams","grades","selection"),calls)

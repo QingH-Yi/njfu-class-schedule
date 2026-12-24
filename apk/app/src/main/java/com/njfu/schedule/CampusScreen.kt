@@ -50,7 +50,7 @@ internal fun visit(ctx: Context, url: String) {
 internal fun CampusScreen(th: AppColors, schedule: Schedule, today: LocalDate, week: Int,
     start: String = "chat", onOverview: (String, String) -> Unit = { _, _ -> },
     onSessionChanged: () -> Unit = {}, modelGateway: ModelGateway = ModelGateway(),
-    campusCall: CampusCall = CampusRuntime::run, close: () -> Unit) {
+    campusCall: CampusCall = CampusRuntime::run, readGate: AcademicReadGate = CampusAcademicReads.gate, close: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val power = LocalPower.current
@@ -67,6 +67,8 @@ internal fun CampusScreen(th: AppColors, schedule: Schedule, today: LocalDate, w
     var back by remember { mutableStateOf(first) }
     var chosenTask by remember { mutableStateOf<CampusTask?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var schoolBusy by remember { mutableStateOf(false) }
+    val visibleInputs by rememberUpdatedState(Triple(start,today,schedule.term))
     var login by remember { mutableStateOf(CampusSession.current(ctx)) }
     val plannerState = CampusSession.modelState(ctx)
     var direct by remember(plannerState.revision) { mutableStateOf(false) }
@@ -103,11 +105,17 @@ internal fun CampusScreen(th: AppColors, schedule: Schedule, today: LocalDate, w
     }
     fun executePlan(plan: CampusQuery) {
         busy = true
+        schoolBusy = CampusAcademicReads.isSchoolRead(plan.action)
+        val origin = panel
+        val inputs = visibleInputs
         val account = login
+        val epoch = CampusSession.readEpoch
         scope.launch {
             try {
-                val answer = CampusSession.queryReply(account,campusCall(ctx, account, plan.json(today)))
-                if (account != null && CampusSession.current(ctx)?.user != account.user) return@launch
+                val received = CampusAcademicReads.tool(ctx,account,today,plan,schedule.term,campusCall,readGate)
+                val answer = CampusSession.queryReply(account,received.value?.raw.orEmpty())
+                if (account != null && (CampusSession.readEpoch != epoch || CampusSession.current(ctx)?.user != account.user)) return@launch
+                if (panel != origin || visibleInputs != inputs) return@launch
                 when {
                     answer.startsWith("REAUTH:") -> {
                         // An expired school session is not a logout. Keep the account and dorm binding.
@@ -118,15 +126,16 @@ internal fun CampusScreen(th: AppColors, schedule: Schedule, today: LocalDate, w
                     }
                     plan.action == "overview" && answer.startsWith("{") -> {
                         account?.let { onOverview(it.user, answer) }
+                        if (received.notice.isNotBlank()) Toast.makeText(ctx, received.notice, Toast.LENGTH_SHORT).show()
                         close()
                     }
                     else -> {
                         val source = if (panel == Panel.Chat && plan.action in campusToolNames.values)
                             "njfu-mcp · " + (gradeTabs[plan.action] ?: serviceTitles[plan.action] ?: "校园查询") + "\n" else ""
-                        respond(source + answer)
+                        respond(source + listOf(received.notice,answer).filter { it.isNotBlank() }.joinToString("\n"))
                     }
                 }
-            } finally { busy = false }
+            } finally { busy = false; schoolBusy = false }
         }
     }
     fun query(plan: CampusQuery) {
@@ -309,7 +318,11 @@ internal fun CampusScreen(th: AppColors, schedule: Schedule, today: LocalDate, w
                     }
                 }
             }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (busy) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (schoolBusy) Text(SCHOOL_READ_PROGRESS, Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),
+                    color=th.textSecondary,fontSize=12.sp)
+            }
             if (panel == Panel.Chat) {
                 var menu by remember { mutableStateOf(false) }
                 LaunchedEffect(messages.size, panel, scroll.maxValue) {
@@ -420,7 +433,7 @@ internal fun CampusScreen(th: AppColors, schedule: Schedule, today: LocalDate, w
                     verticalArrangement = Arrangement.spacedBy(13.dp)) {
                     when (panel) {
                         Panel.Result -> {
-                            if (busy) Text("正在查询…",color=th.textSecondary)
+                            if (busy && !schoolBusy) Text("正在查询…",color=th.textSecondary)
                             if (result.isNotBlank()) SelectionContainer { Text(result, color=th.textPrimary) }
                             if (!busy) TextButton({ query(base.copy(action=start,school=start=="notices")) }) { Text("重新查询") }
                         }

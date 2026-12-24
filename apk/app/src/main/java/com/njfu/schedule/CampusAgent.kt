@@ -192,6 +192,8 @@ internal fun localDay(schedule: Schedule, today: LocalDate, date: LocalDate, wee
 internal class CampusLogin(val user: String, val password: String)
 
 internal object CampusSession {
+    var readEpoch: Long = 0
+        private set
     private var active: CampusLogin? = null
     private var verifiedAt = 0L
 
@@ -254,6 +256,8 @@ internal object CampusSession {
     }
 
     fun rememberLogin(ctx: Context, login: CampusLogin) {
+        readEpoch++
+        CampusAcademicReads.gate.reset()
         if (Repository.user != login.user) {
             val old = Repository.user
             SchoolSession.clear(ctx, old)
@@ -275,6 +279,8 @@ internal object CampusSession {
     }
 
     fun clear(ctx: Context) {
+        readEpoch++
+        CampusAcademicReads.gate.reset()
         val user = prefs(ctx).getString("user", null) ?: Repository.user
         CampusVault.save(ctx, "login:$user", null)
         SchoolSession.clear(ctx, user)
@@ -285,12 +291,15 @@ internal object CampusSession {
 }
 
 internal object CampusRuntime {
+    private val authPriority = AcademicAuthPriority()
+    private const val READ_STOPPED = "已为本次账号操作停止之前的教务查询，未更新记录。"
+
     private fun asset(context: Context, name: String) =
         context.assets.open("skills/njfu-mcp/$name").bufferedReader().use { it.readText() }
 
     // Serialize interpreter startup, queries and logout. Credentials never enter the planner.
     @Synchronized
-    private fun execute(context: Context, login: CampusLogin?, request: JsonObject, isolated: Boolean,
+    private fun execute(context: Context, login: CampusLogin?, request: JsonObject, isolated: Boolean, readTicket: Long?,
                         verified: (String) -> Unit): String {
         // Legacy jars could import an unverified manual browser session. Never adopt them.
         val root = File(context.noBackupFilesDir, "campus-mcp-v2")
@@ -306,6 +315,8 @@ internal object CampusRuntime {
             return if (cleared) "已清除助手登录状态。" else "未能清除全部会话，请稍后重试。"
         }
         if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
+        // Check again after interpreter startup. Authentication might have overtaken this old read.
+        if (readTicket != null && !authPriority.accepts(readTicket)) return READ_STOPPED
         val module = Python.getInstance().getModule("campus_agent")
         val action = request["action"].asString
         val result = module.callAttr(
@@ -324,9 +335,27 @@ internal object CampusRuntime {
         val action = request["action"].asString
         val account = if (action == "logout") CampusLogin(Repository.user, "") else login
         val isolated = login != null && action in setOf("login","verify") && SchoolSession.isolated()
+        val schoolRead = action == "academic" || CampusAcademicReads.isSchoolRead(action)
+        val readTicket = if (schoolRead) authPriority.ticket() ?: return READ_STOPPED else null
         var ticket: String? = null
         val result = withContext(Dispatchers.IO) {
-            try { execute(context, account, request, isolated) { ticket = it } }
+            val exec = { execute(context, account, request, isolated, readTicket) { ticket = it } }
+            try {
+                if (action in setOf("login","verify","logout")) {
+                    // This signal must run outside execute's lock. Pending reads wake immediately;
+                    // an HTTP exchange already on the wire completes before account state changes.
+                    authPriority.withAuth(
+                        pause = {
+                            if (Python.isStarted()) {
+                                Python.getInstance().getModule("njfu_mcp.jwxt_pacing").callAttr("pause_for_auth")
+                                true
+                            } else false
+                        },
+                        resume = { Python.getInstance().getModule("njfu_mcp.jwxt_pacing").callAttr("resume_after_auth"); Unit },
+                        action = exec
+                    )
+                } else exec()
+            }
             catch (_: Exception) { "无法启动南林助手，请检查设备存储空间或重启应用。" }
             catch (_: LinkageError) { "设备无法加载校园服务组件。" }
         }
@@ -339,7 +368,7 @@ internal object CampusRuntime {
                 }
             }
         }
-        return result
+        return if (readTicket != null && !authPriority.accepts(readTicket)) READ_STOPPED else result
     }
 
     // Optional OpenAI-compatible planner. Only the question and public action descriptions are sent.

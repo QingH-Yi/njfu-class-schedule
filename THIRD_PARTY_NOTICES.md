@@ -57,4 +57,4 @@ CPython/Chaquopy 等运行时可能包含各自的原生库与附带许可，例
 
 ## 分发注意事项
 
-目前 Gradle 打包配置含 `META-INF/AL2.0` 与 `META-INF/LGPL2.1` 排除项。本清单不能代替实际二进制分发应保留的许可与 NOTICE。后续新 APK 发布前，仍应按完整解析后的运行时依赖、原生库和素材清单核实许可及署名要求，并随分发提供所需的完整文本和通知。本次更新仅调整仓库文档与项目授权，不重新构建或替换已发布 APK。
+目前 Gradle 打包配置含 `META-INF/AL2.0` 与 `META-INF/LGPL2.1` 排除项。本清单不能代替实际二进制分发应保留的许可与 NOTICE。后续新 APK 发布前，仍应按完整解析后的运行时依赖、原生库和素材清单核实许可及署名要求，并随分发提供所需的完整文本和通知。v3.0.0 起，本地构建将仓库根许可、授权范围和本说明随 APK 打包，另附 [构建级通知清单](apk/app/src/main/assets/licenses/README.md)、[实际解析的运行时依赖](apk/app/src/main/assets/licenses/third-party/runtime-dependencies.tsv) 与 [已核实的许可原文来源及哈希](apk/app/src/main/assets/licenses/third-party/PROVENANCE.tsv)。这仍不是对全部分发条款的合规认证，也不修改此前已发布的 APK。

@@ -17,6 +17,7 @@ import java.nio.file.Files
 class EmbeddedAcademicTest {
     @Test fun tabsReachPackagedAcademicParserWithOfflineTransport() = runSuite("test_academic_entry")
     @Test fun schoolDataShapesWithBundledInterpreter() = runSuite("test_academic_layui")
+    @Test fun pacedSchoolQueriesWithBundledInterpreter() = runSuite("test_jwxt_pacing")
 
     private fun runSuite(moduleName: String) {
         val inst = InstrumentationRegistry.getInstrumentation()

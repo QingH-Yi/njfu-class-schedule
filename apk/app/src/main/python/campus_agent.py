@@ -38,6 +38,8 @@ ERRORS = {
     "auth_expired": "登录已过期，请点「账号」重新登录。",
     "circuit_open": "登录失败次数过多，请稍后再试。",
     "rate_limited": "查询过于频繁，请稍后再试。",
+    "academic_busy": "教务查询排队或等待时间过长，未更新本次结果；请稍后再试。",
+    "academic_cancelled": "正在处理校园账号，已停止此前教务查询；未更新本次结果。",
     "maintenance": "学校系统暂时不可用，请稍后再试。",
     "intranet_required": "请连上校园网或学校 VPN 后再查。",
     "network_error": "连接学校失败，请检查网络或校园 VPN。",
@@ -123,6 +125,11 @@ class Campus:
         data = json.loads(result["content"][0]["text"])
         if result.get("isError"):
             kind = data.get("error", {}).get("kind")
+            if kind in ("rate_limited","maintenance") and data["error"].get("source") == "jwxt":
+                seconds = data["error"].get("retryAfterSeconds")
+                if type(seconds) is int and 0 < seconds <= 10**12:
+                    reason = "教务查询过于频繁" if kind == "rate_limited" else "教务暂不可用"
+                    raise Notice(f"{reason}，请在 {seconds} 秒后重试。")
             if kind == "jwxt_entry":
                 status = data["error"].get("httpStatus")
                 if type(status) is int and 400 <= status <= 599:

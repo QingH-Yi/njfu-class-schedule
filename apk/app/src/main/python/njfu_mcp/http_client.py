@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import http.cookiejar
+import io
+import json
 import re
 import socket
 import ssl
@@ -13,8 +15,10 @@ from typing import Optional
 import urllib.error
 import urllib.parse
 import urllib.request
+import urllib.response
 
-from .errors import IntranetRequiredError, MaintenanceError, NetworkError, RateLimitedError
+from .errors import IntranetRequiredError, MaintenanceError, NetworkError, NjfuError, RateLimitedError
+from . import jwxt_pacing
 
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -128,6 +132,48 @@ class CampusTransport(urllib.request.BaseHandler):
         return req
 
 
+class _AcademicHTTPS(urllib.request.HTTPSHandler):
+    """At the physical HTTPS hop, so urllib redirects cannot skip the shared lane."""
+    def https_open(self, req):
+        deadline = jwxt_pacing.READ_DEADLINE.get()
+        generation = jwxt_pacing.READ_GENERATION.get()
+        send = super().https_open
+        pacer = jwxt_pacing.PACER
+        if generation is not None:
+            pacer.check_read(generation)
+        if deadline is None:
+            return send(req)
+        if urllib.parse.urlsplit(req.full_url).hostname != "jwxt.njfu.edu.cn":
+            pacer.check_read(generation)
+            return send(req)
+        def perform():
+            left = deadline - pacer.clock()
+            if left <= 0:
+                raise NjfuError("教务查询等待超时",kind="academic_busy",system="jwxt")
+            req.timeout = min(req.timeout, left) if isinstance(req.timeout,(int,float)) else left
+            with send(req) as response:
+                code, headers = response.code, response.info()
+                if code == 429:
+                    raise pacer.cool(headers.get("Retry-After"))
+                if code == 503 and headers.get("Retry-After"):
+                    raise pacer.cool(headers.get("Retry-After"), reason=jwxt_pacing.AcademicUnavailable)
+                body = response.read()
+                # The JWXT gateway can use HTTP 200 for application-level 429.
+                if code == 200 and b"429" in body and body.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"{"):
+                    try:
+                        data = json.loads(body)
+                    except (ValueError,UnicodeError):
+                        data = None
+                    if isinstance(data,dict) and any(str(data.get(k,"")).strip()=="429" for k in ("code","status","statusCode")):
+                        raise pacer.cool(headers.get("Retry-After"))
+                # JWXT callers already buffer the body. Release the network lane before
+                # urllib's normal cookie/error/redirect processing, including recursive open().
+                out = urllib.response.addinfourl(io.BytesIO(body), headers, response.geturl(), code)
+                out.msg = response.msg
+                return out
+        return pacer.send(deadline, perform, generation=generation)
+
+
 def build_opener(
     jar: Optional[http.cookiejar.CookieJar] = None,
     *,
@@ -139,7 +185,7 @@ def build_opener(
         handlers.append(urllib.request.HTTPCookieProcessor(jar))
     if not follow_redirects:
         handlers.append(NoRedirectHandler())
-    handlers.append(urllib.request.HTTPSHandler(context=ssl_context or ssl.create_default_context()))
+    handlers.append(_AcademicHTTPS(context=ssl_context or ssl.create_default_context()))
     op = urllib.request.build_opener(*handlers)
     op.addheaders = [
         ("User-Agent", USER_AGENT),

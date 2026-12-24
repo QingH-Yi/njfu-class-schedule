@@ -20,8 +20,8 @@ android {
         applicationId "com.njfu.schedule"
         minSdk 26
         targetSdk 35
-        versionCode 80
-        versionName "2.15.20"
+        versionCode 81
+        versionName "3.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64' }
         // 只保留中英文资源，去掉 AndroidX 自带的其他语言，减小体积
@@ -139,10 +139,39 @@ dependencies {
 // Running the same cases on Android checks the Python package we actually ship.
 def academicQaAssets = tasks.register('collectAcademicQaAssets', Sync) {
     from('src/test/python') {
-        include 'test_academic_entry.py', 'test_academic_layui.py'
+        include 'test_academic_entry.py', 'test_academic_layui.py', 'test_jwxt_pacing.py'
         into 'academic-qa'
     }
     into layout.buildDirectory.dir('generated/academicQaAssets')
 }
 android.sourceSets.androidTest.assets.srcDir(layout.buildDirectory.dir('generated/academicQaAssets'))
 tasks.matching { it.name == 'mergeDebugAndroidTestAssets' }.configureEach { dependsOn academicQaAssets }
+
+// The repository LICENSE is the canonical project license. Bundle its full text,
+// scope and third-party notice with every APK, without maintaining duplicate copies.
+abstract class PrepareProjectLicenseAssets extends DefaultTask {
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract org.gradle.api.file.ConfigurableFileCollection getLicenseFiles()
+
+    @OutputDirectory
+    abstract org.gradle.api.file.DirectoryProperty getOutputDirectory()
+
+    @TaskAction
+    void generate() {
+        File dest = new File(outputDirectory.get().asFile, 'licenses')
+        dest.mkdirs()
+        licenseFiles.files.each { source ->
+            new File(dest, source.name).bytes = source.bytes
+        }
+    }
+}
+def projectLicenseAssets = tasks.register('prepareProjectLicenseAssets', PrepareProjectLicenseAssets) {
+    licenseFiles.from(['LICENSE', 'LICENSE-SCOPE.md', 'THIRD_PARTY_NOTICES.md'].collect {
+        new File(rootProject.projectDir.parentFile, it)
+    })
+    outputDirectory.set(layout.buildDirectory.dir('generated/projectLicenseAssets'))
+}
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(projectLicenseAssets) { it.outputDirectory }
+}

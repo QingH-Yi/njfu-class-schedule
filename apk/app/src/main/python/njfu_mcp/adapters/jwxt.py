@@ -17,6 +17,7 @@ from ..auth import JWXT_SERVICE, UiaAuthManager
 from ..errors import AuthExpiredError, InvalidArgumentError, NjfuError, SchemaChangedError
 from ..http_client import HttpResponse
 from .base import CampusAdapter
+from .. import jwxt_pacing
 from .academic_layui import check_result_status, declared_params, declared_request, paginated, serve_table
 
 JWXT_ORIGIN = "https://jwxt.njfu.edu.cn"
@@ -1094,6 +1095,18 @@ class JwxtAdapter(CampusAdapter):
         self._prefix: Optional[str] = None
         self._discovered_routes: dict[str, str] = {}
 
+    def authenticated(self, action):
+        # The read lanes apply inside the query only, not during CAS/MFA or renewal.
+        # All batches/pages and any existing service-session renewal share one budget.
+        pacer = jwxt_pacing.PACER
+        generation = pacer.begin_read()
+        deadline = pacer.clock() + jwxt_pacing.QUERY_BUDGET
+        def read(jar):
+            with jwxt_pacing.read_scope(deadline,generation):
+                return action(jar)
+        with jwxt_pacing.query_scope(generation):
+            return super().authenticated(read)
+
     def is_unauthenticated(self, res: HttpResponse) -> bool:
         final = urllib.parse.urlsplit(res.url)
         if res.status == 401 or (final.hostname == "uia.njfu.edu.cn" and
@@ -1539,9 +1552,13 @@ class JwxtAdapter(CampusAdapter):
             cols: list[str] = []
             missing = 0
             first_failure = None
-            if len(targets) > 60:
-                raise SchemaChangedError("批次过多，请先指定考试批次", kind="exam_schema", system="jwxt")
-            for sess in targets:
+            # Ten seconds between physical requests. Limit the work to the existing
+            # 60-batch ceiling and return only explicitly labeled verified partials.
+            budget_targets = targets[:60]
+            if len(targets) > len(budget_targets):
+                missing = len(targets) - len(budget_targets)
+                first_failure = "academic_busy"
+            for index, sess in enumerate(budget_targets):
                 try:
                     c, items, _, _ = self._academic_result(jar, "exams", form_page,
                         {"xnxqid": sem, "kw0401id": sess["id"], "xqlb": xqlb})
@@ -1553,6 +1570,15 @@ class JwxtAdapter(CampusAdapter):
                     first_failure = first_failure or exc.kind
                     missing += 1
                     continue
+                except NjfuError as exc:
+                    if exc.kind != "academic_busy":
+                        raise
+                    # Never count incomplete/empty as a full report. The caller
+                    # already guards saved data and exam counts via missingBatches.
+                    if not all_items:
+                        raise
+                    missing += len(budget_targets) - index
+                    break
                 if c and not cols:
                     cols = c
                 for it in items:
@@ -1560,6 +1586,8 @@ class JwxtAdapter(CampusAdapter):
                     all_items.append(it)
 
             if missing and not all_items:
+                if first_failure == "academic_busy":
+                    raise NjfuError("教务批次过多，本次只查到部分空记录",kind=first_failure,system="jwxt")
                 raise SchemaChangedError("没有可核实的考试明细",kind=first_failure,system="jwxt")
             return self.envelope(
                 semester=sem,

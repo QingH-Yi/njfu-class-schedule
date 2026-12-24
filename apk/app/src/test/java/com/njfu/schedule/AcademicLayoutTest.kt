@@ -28,6 +28,8 @@ class AcademicLayoutTest {
         CampusSession.resetSettings(ctx)
         Repository.user="fixture-exam"; Repository.pass="example"; Repository.savedPass=true
         var revision by mutableIntStateOf(0)
+        var ms = 0L
+        val gate = AcademicReadGate(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate)) { ms }
         val requests = mutableListOf<String>()
         val run: CampusCall = { _,_,req ->
             requests += req["kind"].asString
@@ -40,7 +42,7 @@ class AcademicLayoutTest {
                     AcademicScreen(appColors(false,0,210),java.time.LocalDate.of(2026,12,23),"exams",revision,
                         Modifier.size(350.dp,620.dp),{},{
                             CampusSession.rememberLogin(ctx,CampusLogin("fixture-exam","example"));revision++
-                        },{},run)
+                        },{},run,gate)
                 }
             }
             val list = ui.onNodeWithTag("academic-list")
@@ -49,6 +51,7 @@ class AcademicLayoutTest {
             ui.onNodeWithText("验证校园账号并继续").assertDoesNotExist()
             list.performScrollToNode(hasText("当前服务仍未接受登录",substring=true))
             list.performScrollToIndex(0)
+            ms += 30_000L
             ui.onNodeWithContentDescription("刷新考试安排").performClick()
             list.performScrollToNode(hasText("合成考试"))
             ui.onNodeWithText("诊断码 E1",substring=true).assertDoesNotExist()
